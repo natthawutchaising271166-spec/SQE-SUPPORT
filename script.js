@@ -231,28 +231,9 @@ window.handleImgError = function handleImgError(img) {
         return;
     }
 
+    // Smart Retry: ลองค้นหารูปแบบ Path สำรองก่อนถ้ายังไม่ได้ลอง
     const curSrc = img.getAttribute('src') || '';
     const retryCount = parseInt(img.dataset.retried || '0', 10);
-    img.referrerPolicy = 'no-referrer';
-
-    // Retry Strategy 1: Google Drive fallback
-    if (curSrc.includes('googleusercontent.com/d/')) {
-        const gdMatch = curSrc.match(/\/d\/([a-zA-Z0-9_-]+)/);
-        if (gdMatch && gdMatch[1] && retryCount < 2) {
-            img.dataset.retried = String(retryCount + 1);
-            img.src = `https://drive.google.com/thumbnail?id=${gdMatch[1]}&sz=w1200`;
-            return;
-        }
-    } else if (curSrc.includes('drive.google.com/thumbnail')) {
-        const gdMatch = curSrc.match(/id=([a-zA-Z0-9_-]+)/);
-        if (gdMatch && gdMatch[1] && retryCount < 2) {
-            img.dataset.retried = String(retryCount + 1);
-            img.src = `https://lh3.googleusercontent.com/d/${gdMatch[1]}`;
-            return;
-        }
-    }
-
-    // Retry Strategy 2: Local relative path normalization
     if (retryCount === 0 && curSrc && !curSrc.startsWith('data:') && !curSrc.startsWith('http')) {
         img.dataset.retried = '1';
         if (curSrc.startsWith('./')) {
@@ -273,14 +254,6 @@ window.handleImgError = function handleImgError(img) {
         }
     }
 
-    // Retry Strategy 3: External HTTP/HTTPS URL cross-device CORS/proxy fallback
-    if (retryCount < 2 && curSrc && curSrc.startsWith('http') && !curSrc.includes('images.weserv.nl')) {
-        img.dataset.retried = '3';
-        img.crossOrigin = 'anonymous';
-        img.src = `https://images.weserv.nl/?url=${encodeURIComponent(curSrc)}&w=1200&output=webp`;
-        return;
-    }
-
     img.onerror = null;
     img.src = window.SVG_IMAGE_ERROR_PLACEHOLDER;
 };
@@ -299,23 +272,12 @@ window.formatImageUrl = function formatImageUrl(url) {
         return 'data:image/png;base64,' + trimmed;
     }
     
-    // 2. Google Drive direct image conversion (แก้ปัญหารูปจาก Google Drive ไม่แสดงผลในอุปกรณ์อื่น)
-    const gdMatch = trimmed.match(/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?(?:[^&]+&)*id=)([a-zA-Z0-9_-]+)/i);
-    if (gdMatch && gdMatch[1]) {
-        return `https://lh3.googleusercontent.com/d/${gdMatch[1]}`;
-    }
-
-    // 3. Dropbox direct image link conversion
-    if (trimmed.includes('dropbox.com/s/') && trimmed.includes('dl=0')) {
-        trimmed = trimmed.replace('dl=0', 'raw=1');
-    }
-
-    // 4. Upgrade http to https when running under secure https context to prevent Mixed Content Block
+    // 2. Upgrade http to https when running under secure https context to prevent Mixed Content Block
     if (window.location.protocol === 'https:' && trimmed.startsWith('http://')) {
         trimmed = 'https://' + trimmed.slice(7);
     }
     
-    // 5. Local file protocol resolver
+    // 3. Local file protocol resolver
     if (trimmed.startsWith('assetsinstruments/') || trimmed.startsWith('./assetsinstruments/') || trimmed.startsWith('signatures/') || trimmed.startsWith('./signatures/')) {
         try {
             if (window.location && window.location.protocol === 'file:') {
@@ -652,197 +614,6 @@ window.checkDeepLinkParams = function() {
         };
     } catch (e) { return { caseId: null, mode: null, email: null, ctrl: null }; }
 };
-
-// 📲 รองรับ PWA Launch Queue เมื่อเปิดจากลิงก์ภายนอก (เช่น Outlook/Email) ในแอปที่ติดตั้งแล้ว
-if ('launchQueue' in window && 'files' in window.LaunchParams.prototype === false) {
-    try {
-        window.launchQueue.setConsumer((launchParams) => {
-            if (launchParams && launchParams.targetURL) {
-                console.log("📲 PWA Launch Queue received URL:", launchParams.targetURL);
-                try {
-                    const parsedUrl = new URL(launchParams.targetURL);
-                    if (parsedUrl.search) {
-                        // อัปเดต URL query ปัจจุบันให้ตรงกับ targetURL หากเปิดเข้ามาในหน้าเดิม
-                        window.history.replaceState({}, '', parsedUrl.pathname + parsedUrl.search);
-                        if (typeof window.checkDeepLinkAndAutoLogin === 'function') {
-                            window.checkDeepLinkAndAutoLogin();
-                        }
-                    }
-                } catch (err) {
-                    console.warn("Launch queue URL parse error:", err);
-                }
-            }
-        });
-    } catch (e) {
-        console.warn("LaunchQueue setup:", e);
-    }
-}
-
-// ============================================================
-// 🖥️ BROWSER FULLSCREEN API CONTROLLER & MOBILE AUTO-EXPANDER
-// ============================================================
-const FullScreenManager = {
-    isMobile() {
-        const ua = navigator.userAgent || navigator.vendor || window.opera || '';
-        const isTouch = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
-        const isMobileUA = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile|mobile|CriOS/i.test(ua);
-        const isSmallScreen = window.innerWidth <= 1024;
-        return (isMobileUA || (isTouch && isSmallScreen));
-    },
-
-    isFullScreen() {
-        return !!(
-            document.fullscreenElement ||
-            document.webkitFullscreenElement ||
-            document.mozFullScreenElement ||
-            document.msFullscreenElement
-        );
-    },
-
-    async requestFullScreen(targetElement = document.documentElement) {
-        try {
-            if (this.isFullScreen()) return true;
-            
-            const elem = targetElement || document.documentElement;
-            if (elem.requestFullscreen) {
-                await elem.requestFullscreen({ navigationUI: 'hide' }).catch(() => elem.requestFullscreen());
-            } else if (elem.webkitRequestFullscreen) {
-                await elem.webkitRequestFullscreen();
-            } else if (elem.mozRequestFullScreen) {
-                await elem.mozRequestFullScreen();
-            } else if (elem.msRequestFullscreen) {
-                await elem.msRequestFullscreen();
-            }
-            this.updateUI();
-            return true;
-        } catch (err) {
-            console.warn("Fullscreen request error/permission:", err);
-            return false;
-        }
-    },
-
-    async exitFullScreen() {
-        try {
-            if (!this.isFullScreen()) return true;
-            
-            if (document.exitFullscreen) {
-                await document.exitFullscreen();
-            } else if (document.webkitExitFullscreen) {
-                await document.webkitExitFullscreen();
-            } else if (document.mozCancelFullScreen) {
-                await document.mozCancelFullScreen();
-            } else if (document.msExitFullscreen) {
-                await document.msExitFullscreen();
-            }
-            this.updateUI();
-            return true;
-        } catch (err) {
-            console.warn("Fullscreen exit error:", err);
-            return false;
-        }
-    },
-
-    async toggle(targetElement = document.documentElement) {
-        if (this.isFullScreen()) {
-            await this.exitFullScreen();
-            if (typeof toast === 'function') toast("🖥️ ออกจากโหมดเต็มจอ (Exited Fullscreen)", "info");
-            return false;
-        } else {
-            const success = await this.requestFullScreen(targetElement);
-            if (success && typeof toast === 'function') {
-                toast("📱 เปิดการแสดงผลเต็มจอ (Full-Screen Enabled)", "success");
-            }
-            return true;
-        }
-    },
-
-    updateUI() {
-        const isFS = this.isFullScreen();
-        const btns = document.querySelectorAll('.btn-fullscreen-toggle, #fullscreen-toggle-btn');
-        btns.forEach(btn => {
-            if (!btn) return;
-            const iconSvg = isFS
-                ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3"/></svg>`
-                : `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>`;
-            btn.innerHTML = iconSvg;
-            btn.setAttribute('title', isFS ? 'ออกจากโหมดเต็มจอ (Exit Fullscreen)' : 'เปิดโหมดเต็มจอ (Enter Fullscreen)');
-            if (isFS) {
-                btn.classList.add('text-blue-500', 'bg-blue-50', 'dark:bg-blue-900/30');
-                btn.classList.remove('text-slate-400');
-            } else {
-                btn.classList.remove('text-blue-500', 'bg-blue-50', 'dark:bg-blue-900/30');
-                btn.classList.add('text-slate-400');
-            }
-        });
-    },
-
-    // 🚀 ออโต้ขยายเต็มจอบนมือถือเมื่อเปิดจากอีเมลลิงก์ (Auto-Expand Fullscreen on Mobile Deep-Links)
-    initAutoMobileFullScreen() {
-        const linkParams = (typeof window.checkDeepLinkParams === 'function') ? window.checkDeepLinkParams() : null;
-        const isFromEmailLink = !!(linkParams && (linkParams.caseId || linkParams.email || linkParams.ctrl || linkParams.mode));
-        
-        if (!isFromEmailLink && !window.location.search) return;
-        if (!this.isMobile()) return;
-
-        console.log("📱 Mobile deep-link detected: Arming automatic full-screen trigger...");
-
-        // พยายามสั่งเปิดทันที (หากเบราว์เซอร์อนุญาต)
-        this.requestFullScreen().catch(() => {});
-
-        // ติดตั้ง Trigger บนการสัมผัสหรือคลิกแรกของผู้ใช้ (One-time User Gesture Handler)
-        // เพื่อให้สอดคล้องกับข้อกำหนด User Activation ของ Mobile Browsers
-        const armFullScreenGesture = () => {
-            if (!this.isFullScreen()) {
-                this.requestFullScreen().then(success => {
-                    if (success && typeof toast === 'function') {
-                        toast("📱 ปรับการแสดงผลเป็นโหมดเต็มจอสำหรับมือถือเรียบร้อย", "info");
-                    }
-                }).catch(() => {});
-            }
-            window.removeEventListener('touchstart', armFullScreenGesture, { capture: true });
-            window.removeEventListener('pointerdown', armFullScreenGesture, { capture: true });
-            window.removeEventListener('click', armFullScreenGesture, { capture: true });
-        };
-
-        window.addEventListener('touchstart', armFullScreenGesture, { capture: true, once: true });
-        window.addEventListener('pointerdown', armFullScreenGesture, { capture: true, once: true });
-        window.addEventListener('click', armFullScreenGesture, { capture: true, once: true });
-    }
-};
-
-// Global helper functions
-function toggleFullScreen(targetElement) {
-    return FullScreenManager.toggle(targetElement);
-}
-
-function requestFullScreen(targetElement) {
-    return FullScreenManager.requestFullScreen(targetElement);
-}
-
-function exitFullScreen() {
-    return FullScreenManager.exitFullScreen();
-}
-
-function isFullScreenActive() {
-    return FullScreenManager.isFullScreen();
-}
-
-// Attach immediately to window for inline HTML onclick handlers
-if (typeof window !== 'undefined') {
-    window.FullScreenManager = FullScreenManager;
-    window.toggleFullScreen = toggleFullScreen;
-    window.requestFullScreen = requestFullScreen;
-    window.exitFullScreen = exitFullScreen;
-    window.isFullScreenActive = isFullScreenActive;
-}
-
-// ผูก Event Listener ตรวจจับการเปลี่ยนแปลง Fullscreen ของเบราว์เซอร์
-['fullscreenchange', 'webkitfullscreenchange', 'mozfullscreenchange', 'MSFullscreenChange'].forEach(evtName => {
-    document.addEventListener(evtName, () => {
-        FullScreenManager.updateUI();
-    });
-});
-
 /* --- หลังจากนี้จึงตามด้วย Code ส่วนที่เหลือของคุณ --- */
 // -------------------------------------
 const VENDOR_MASTER = {
@@ -5081,6 +4852,437 @@ window.generateSignatureSvgDataUrl = generateSignatureSvgDataUrl;
 window.getStaffSignatureImage = getStaffSignatureImage;
 window.SIG_LIBRARY = SIG_LIBRARY;
 
+// ============================================================
+// CALIBRATION INSTRUMENT IMAGE DATABASE (Auto-Fetch from assetsinstruments/)
+// ============================================================
+const resolveInstrumentAssetUrl = (assetPath) => {
+    if (!assetPath || typeof assetPath !== 'string') return '';
+    const trimmed = assetPath.trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('data:') || /^https?:\/\//i.test(trimmed)) return trimmed;
+
+    try {
+        if (window.location && window.location.protocol === 'file:') {
+            return new URL(trimmed.startsWith('./') ? trimmed : './' + trimmed, window.location.href).href;
+        }
+    } catch (err) {
+        console.warn('[Instrument Asset Resolver]', err);
+    }
+
+    return trimmed;
+};
+
+const INSTRUMENT_IMAGE_MAP = {
+    // ============================================================
+    // 1. DIAL GAUGES / PROBES / BASIC MEASUREMENT
+    // ============================================================
+    "DG-12M-003": "./assetsinstruments/DG-12M-003.png",
+    "DG-12M-004": "./assetsinstruments/DG-12M-004.png",
+    "DG-12M-006": "./assetsinstruments/DG-12M-006.png",
+    "DG-12M-007": "./assetsinstruments/DG-12M-007.png",
+    "DG-12M-008": "./assetsinstruments/DG-12M-008.png",
+    "DG-1MM-004": "./assetsinstruments/DG-1MM-004.png",
+
+    // ============================================================
+    // 2. PIN GAUGES / PLUG GAUGES (QAP-109 / 111)
+    // ============================================================
+    "QAP-109-039": "./assetsinstruments/QAP-109-039.png",
+    "QAP-109-040": "./assetsinstruments/QAP-109-040.png",
+    "QAP-109-041": "./assetsinstruments/QAP-109-041.png",
+    "QAP-109-042": "./assetsinstruments/QAP-109-039.png", // Mapped to 039
+    "QAP-109-043": "./assetsinstruments/QAP-109-039.png", // Mapped to 039
+    "QAP-111-001": "./assetsinstruments/QAP-111-001.png",
+
+    // ============================================================
+    // 3. THICKNESS & FEELER GAUGES (QAP-118)
+    // ============================================================
+    "QAP-118-005": "./assetsinstruments/QAP-118-005.png",
+    "FEELER GAUGE": "./assetsinstruments/QAP-118-005.png",
+    "FEELER GAUGE SET": "./assetsinstruments/QAP-118-005.png",
+    "THICKNESS GAUGE": "./assetsinstruments/QAP-118-005.png",
+    "THICKNESS GAUGE(FEELER)": "./assetsinstruments/QAP-118-005.png",
+    "THICKNESS GAUGE (FEELER)": "./assetsinstruments/QAP-118-005.png",
+    "QAP-118-007": "./assetsinstruments/QAP-118-007.png",
+    "QAP-118-008": "./assetsinstruments/QAP-118-008.png",
+    "QAP-118-009": "./assetsinstruments/QAP-118-007.png",
+    "CU-THICKNESS-STANDARD": "./assetsinstruments/QAP-118-007.png",
+    "CU THICKNESS STANDARD": "./assetsinstruments/QAP-118-007.png",
+    "FABRIC THICKNESS GAUGE": "./assetsinstruments/QAP-118-008.png",
+
+    // ============================================================
+    // 4. RADIUS GAUGES (QAP-122 / 123)
+    // ============================================================
+    "QAP-122-003": "./assetsinstruments/QAP-122-003.png",
+    "QAP-122-004": "./assetsinstruments/QAP-122-003.png",
+    "QAP-122-005": "./assetsinstruments/QAP-122-003.png",
+    "QAP-122-006": "./assetsinstruments/QAP-122-003.png",
+    "QAP-122-007": "./assetsinstruments/QAP-122-003.png",
+    "RADIUS GAUGE SET": "./assetsinstruments/QAP-122-003.png",
+    "RADIUS GAUGE": "./assetsinstruments/QAP-122-003.png",
+    "QAP-123-001": "./assetsinstruments/QAP-123-001.png",
+    "QAP-123-002": "./assetsinstruments/QAP-123-002.png",
+    "QAP-123-003": "./assetsinstruments/QAP-123-003.png",
+    "QAP-123-004": "./assetsinstruments/QAP-123-004.png",
+    "QAP-123-005": "./assetsinstruments/QAP-123-005.png",
+    "QAP-123-006": "./assetsinstruments/QAP-123-006.png",
+    "QAP-123-007": "./assetsinstruments/QAP-123-007.png",
+    "QAP-123-008": "./assetsinstruments/QAP-123-008.png",
+    "QAP-123-009": "./assetsinstruments/QAP-123-009.png",
+    "QAP-123-010": "./assetsinstruments/QAP-123-010.png",
+    "QAP-123-011": "./assetsinstruments/QAP-123-011.png",
+    "QAP-123-012": "./assetsinstruments/QAP-123-012.png",
+    "QAP-123-013": "./assetsinstruments/QAP-123-013.png",
+
+    // ============================================================
+    // 5. SPECIALIZED INSPECTION (QAP 103, 108, 140, 146 SERIES)
+    // ============================================================
+    "QAP-103-001": "./assetsinstruments/QAP-103-001.png",
+    "QAP-103-002": "./assetsinstruments/QAP-103-002.png",
+    "QAP-108-015": "./assetsinstruments/QAP-108-015.png",
+    "QAP-108-016": "./assetsinstruments/QAP-108-016.png",
+    "QAP-108-018": "./assetsinstruments/QAP-108-018.png",
+    "QAP-108-022": "./assetsinstruments/QAP-108-022.png",
+    "QAP-108-027": "./assetsinstruments/QAP-108-027.png",
+    "QAP-108-028": "./assetsinstruments/QAP-108-028.png",
+    "QAP-140-001": "./assetsinstruments/QAP-140-001.png",
+    "QAP-140-002": "./assetsinstruments/QAP-140-002.png",
+    "QAP-140-003": "./assetsinstruments/QAP-140-003.png",
+    "QAP-140-004": "./assetsinstruments/QAP-140-004.png",
+    "QAP-140-005": "./assetsinstruments/QAP-140-005.png",
+    "QAP-140-006": "./assetsinstruments/QAP-140-006.png",
+    "QAP-140-007": "./assetsinstruments/QAP-140-007.png",
+    "QAP-140-008": "./assetsinstruments/QAP-140-008.png",
+    "QAP-140-009": "./assetsinstruments/QAP-140-009.png",
+    "QAP-140-010": "./assetsinstruments/QAP-140-010.png",
+    "QAP-140-011": "./assetsinstruments/QAP-140-011.png",
+    "QAP-140-012": "./assetsinstruments/QAP-140-012.png",
+    "QAP-140-013": "./assetsinstruments/QAP-140-013.png",
+    "QAP-146-002": "./assetsinstruments/QAP-146-002.png",
+    "QAP-146-003": "./assetsinstruments/QAP-146-003.png",
+    "QAP-146-004": "./assetsinstruments/QAP-146-004.png",
+
+    // ============================================================
+    // 6. HIGH PRECISION (QAP-145 SERIES 001-029)
+    // ============================================================
+    "QAP-145-001": "./assetsinstruments/QAP-145-001.png",
+    "QAP-145-002": "./assetsinstruments/QAP-145-002.png",
+    "QAP-145-003": "./assetsinstruments/QAP-145-003.png",
+    "QAP-145-004": "./assetsinstruments/QAP-145-004.png",
+    "QAP-145-005": "./assetsinstruments/QAP-145-005.png",
+    "QAP-145-006": "./assetsinstruments/QAP-145-006.png",
+    "QAP-145-007": "./assetsinstruments/QAP-145-007.png",
+    "QAP-145-008": "./assetsinstruments/QAP-145-008.png",
+    "QAP-145-009": "./assetsinstruments/QAP-145-009.png",
+    "QAP-145-010": "./assetsinstruments/QAP-145-010.png",
+    "QAP-145-011": "./assetsinstruments/QAP-145-011.png",
+    "QAP-145-012": "./assetsinstruments/QAP-145-012.png",
+    "QAP-145-013": "./assetsinstruments/QAP-145-013.png",
+    "QAP-145-014": "./assetsinstruments/QAP-145-014.png",
+    "QAP-145-015": "./assetsinstruments/QAP-145-015.png",
+    "QAP-145-016": "./assetsinstruments/QAP-145-016.png",
+    "QAP-145-017": "./assetsinstruments/QAP-145-017.png",
+    "QAP-145-018": "./assetsinstruments/QAP-145-018.png",
+    "QAP-145-019": "./assetsinstruments/QAP-145-019.png",
+    "QAP-145-020": "./assetsinstruments/QAP-145-020.png",
+    "QAP-145-021": "./assetsinstruments/QAP-145-021.png",
+    "QAP-145-022": "./assetsinstruments/QAP-145-022.png",
+    "QAP-145-023": "./assetsinstruments/QAP-145-023.png",
+    "QAP-145-024": "./assetsinstruments/QAP-145-024.png",
+    "QAP-145-025": "./assetsinstruments/QAP-145-025.png",
+    "QAP-145-026": "./assetsinstruments/QAP-145-026.png",
+    "QAP-145-027": "./assetsinstruments/QAP-145-027.png",
+    "QAP-145-028": "./assetsinstruments/QAP-145-028.png",
+    "QAP-145-029": "./assetsinstruments/QAP-145-029.png",
+
+    // ============================================================
+    // 7. VERNIER & DIGITAL CALIPERS (VCD / OCC SERIES)
+    // ============================================================
+    "OCC-160-001": "./assetsinstruments/OCC-160-001.png",
+    "VCD-150-019": "./assetsinstruments/VCD-150-019.png",
+    "VCD-150-050": "./assetsinstruments/VCD-150-050.png",
+    "VCD-150-069": "./assetsinstruments/VCD-150-069.png",
+    "VCD-150-073": "./assetsinstruments/VCD-150-073.png",
+    "VCD-150-089": "./assetsinstruments/VCD-150-089.png",
+    "VCD-150-090": "./assetsinstruments/VCD-150-090.png",
+    "VCD-150-098": "./assetsinstruments/VCD-150-098.png",
+    "VCD-150-105": "./assetsinstruments/VCD-150-105.png",
+    "VCD-150-106": "./assetsinstruments/VCD-150-106.png",
+    "VCD-150-107": "./assetsinstruments/VCD-150-107.png",
+    "VCD-150-108": "./assetsinstruments/VCD-150-108.png",
+    "VCD-1M-004": "./assetsinstruments/VCD-1M-004.png",
+    "VCD-300-008": "./assetsinstruments/VCD-300-008.png",
+    "VCD-300-020": "./assetsinstruments/VCD-300-020.png",
+    "VCD-300-022": "./assetsinstruments/VCD-300-022.png",
+    "VCD-300-024": "./assetsinstruments/VCD-300-024.png",
+    "VCD-600-001": "./assetsinstruments/VCD-600-001.png",
+
+    // ============================================================
+    // 8. OTHER QAP SERIES (160, 201, 205, 206, 207, 212, 217, 226, 251, 311, 400+)
+    // ============================================================
+    "QAP-160-001": "./assetsinstruments/QAP-160-001.png",
+    "QAP-160-002": "./assetsinstruments/QAP-160-002.png",
+    "QAP-160-003": "./assetsinstruments/QAP-160-003.png",
+    "QAP-201-004": "./assetsinstruments/QAP-201-004.png",
+    "QAP-201-005": "./assetsinstruments/QAP-201-005.png",
+    "QAP-201-006": "./assetsinstruments/QAP-201-006.png",
+    "QAP-201-007": "./assetsinstruments/QAP-201-007.png",
+    "QAP-205-001": "./assetsinstruments/QAP-205-001.png",
+    "QAP-205-002": "./assetsinstruments/QAP-205-002.png",
+    "QAP-205-003": "./assetsinstruments/QAP-205-003.png",
+    "QAP-205-004": "./assetsinstruments/QAP-205-004.png",
+    "QAP-205-005": "./assetsinstruments/QAP-205-005.png",
+    "QAP-205-006": "./assetsinstruments/QAP-205-006.png",
+    "QAP-206-001": "./assetsinstruments/QAP-206-001.png",
+    "QAP-207-001": "./assetsinstruments/QAP-207-001.png",
+    "QAP-212-001": "./assetsinstruments/QAP-212-001.png",
+    "QAP-217-001": "./assetsinstruments/QAP-217-001.png",
+    "QAP-226-003": "./assetsinstruments/QAP-226-003.png",
+    "QAP-226-004": "./assetsinstruments/QAP-226-004.png",
+    "QAP-226-005": "./assetsinstruments/QAP-226-005.png",
+    "QAP-226-006": "./assetsinstruments/QAP-226-006.png",
+    "QAP-226-007": "./assetsinstruments/QAP-226-007.png",
+    "QAP-226-008": "./assetsinstruments/QAP-226-008.png",
+    "QAP-226-009": "./assetsinstruments/QAP-226-009.png",
+    "QAP-251-001": "./assetsinstruments/QAP-251-001.png",
+    "QAP-311-002": "./assetsinstruments/QAP-311-002.png",
+    "QAP-311-003": "./assetsinstruments/QAP-311-003.png",
+    "QAP-311-004": "./assetsinstruments/QAP-311-004.png",
+    "QAP-402-001": "./assetsinstruments/QAP-402-001.png",
+    "QAP-402-002": "./assetsinstruments/QAP-402-002.png",
+    "QAP-418-001": "./assetsinstruments/QAP-418-001.png",
+    "QAP-418-002": "./assetsinstruments/QAP-418-002.png",
+    "QAP-427-001": "./assetsinstruments/QAP-427-001.png",
+    "QAP-430-001": "./assetsinstruments/QAP-430-001.png",
+    "QAP-432-001": "./assetsinstruments/QAP-432-001.png",
+    "QAP-432-002": "./assetsinstruments/QAP-432-002.png",
+    "QAP-433-001": "./assetsinstruments/QAP-433-001.png",
+    "QAP NO. 002": "./assetsinstruments/QAP NO. 002.png",
+    "QAP NO.002": "./assetsinstruments/QAP NO. 002.png",
+    "QAP NO 002": "./assetsinstruments/QAP NO. 002.png",
+    "QAP-NO-002": "./assetsinstruments/QAP-NO-002.png",
+    "QAP-NO.-002": "./assetsinstruments/QAP-NO-002.png",
+    "QAP-002": "./assetsinstruments/QAP-002.png",
+    "QAP002": "./assetsinstruments/QAP-002.png",
+    "QAP 002": "./assetsinstruments/QAP-002.png",
+    "MVB-385SD": "./assetsinstruments/MVB-385SD.png",
+    "MVB385SD": "./assetsinstruments/MVB-385SD.png",
+    "VIBRATION DATA RECORDER": "./assetsinstruments/QAP-NO-002.png",
+    "VIBRATION RECORDER": "./assetsinstruments/QAP-NO-002.png",
+    "VIBRATION METER": "./assetsinstruments/QAP-NO-002.png",
+    // ============================================================
+    // 9. MICROMETERS (OM) & HARDNESS (HLD) & OTHER TOOLS
+    // ============================================================
+    "OM-025-059": "./assetsinstruments/OM-025-059.png",
+    "OM-025-060": "./assetsinstruments/OM-025-060.png",
+    "OM-050-013": "./assetsinstruments/OM-050-013.png",
+    "OM-075-004": "./assetsinstruments/OM-075-004.png",
+    "HLD-010-081": "./assetsinstruments/HLD-010-081.png",
+    "HLD-239-001": "./assetsinstruments/HLD-239-001.png",
+    "GR-0M3-001": "./assetsinstruments/GR-0M3-001.png",
+    "GR-0M3-002": "./assetsinstruments/GR-0M3-002.png",
+    "GR-0M4-001": "./assetsinstruments/GR-0M4-001.png",
+    "GR-0M4-002": "./assetsinstruments/GR-0M4-002.png",
+    "GR-0M6-001": "./assetsinstruments/GR-0M6-001.png",
+    "GR-0M6-002": "./assetsinstruments/GR-0M6-002.png",
+    "GS-0M3-001": "./assetsinstruments/GS-0M3-001.png",
+    "GS-0M4-001": "./assetsinstruments/GS-0M4-001.png",
+    "GS-0M6-001": "./assetsinstruments/GS-0M6-001.png",
+    "OS-2.5G-001": "./assetsinstruments/OS-2.5G-001.png",
+    "SLM-130-007": "./assetsinstruments/SLM-130-007.png",
+    "VC-1M-002": "./assetsinstruments/VC-1M-002.png",
+    "AA-05A-001": "./assetsinstruments/AA-05A-001.png",
+    "CMO-5KV-114": "./assetsinstruments/CMO-5KV-114.png",
+
+    // ============================================================
+    // 10. ELECTRONIC BALANCES / SCALES (EB SERIES)
+    // ============================================================
+    "EB-15K-012": "./assetsinstruments/EB-15K-012.png",
+    "EB-500-001": "./assetsinstruments/EB-500-001.png",
+    "EB-120-001": "./assetsinstruments/EB-120-001.png",
+
+    // ============================================================
+    // 11. SPECIAL CASE NAMES
+    // ============================================================
+    // ============================================================
+    // 12. TORQUE, FORCE, CALIBRATORS & ELECTRICAL
+    // ============================================================
+    "TCS2-127": "./assetsinstruments/TCS2-127.png",
+    "TCS2-128": "./assetsinstruments/TCS2-128.png",
+    "TCS2-129": "./assetsinstruments/TCS2-129.png",
+    "DHG-600-004": "./assetsinstruments/DHG-600-004.png",
+    "DHG-1M-001": "./assetsinstruments/DHG-1M-001.png",
+    "DIGIMATIC HEIGHT GAUGE": "./assetsinstruments/DHG-600-004.png",
+    "DIGIMATIC HEIGHT GAGE": "./assetsinstruments/DHG-600-004.png",
+    "HEIGHT GAUGE": "./assetsinstruments/DHG-600-004.png",
+    "HEIGHT GAGE": "./assetsinstruments/DHG-600-004.png",
+    "DHG": "./assetsinstruments/DHG-600-004.png",
+    "DMO-1KV-003": "./assetsinstruments/DMO-1KV-003.png",
+    "DMO-1KV-018": "./assetsinstruments/DMO-1KV-018.png",
+    "DMO-1KV-024": "./assetsinstruments/DMO-1KV-024.png",
+    "CSS-10K-056": "./assetsinstruments/CSS-10K-056.png",
+    "QAP-104-001": "./assetsinstruments/QAP-104-001.png",
+   "QAP-108-001": "./assetsinstruments/QAP-108-001.png",
+   "QAP-108-023": "./assetsinstruments/QAP-108-023.png",
+   "QAP-108-025": "./assetsinstruments/QAP-108-025.png",
+   "QAP-108-019": "./assetsinstruments/QAP-108-019.png",
+   "QAP-108-020": "./assetsinstruments/QAP-108-020.png",
+   "QAP-108-021": "./assetsinstruments/QAP-108-021.png",
+   "DBD-025-001": "./assetsinstruments/DBD-025-001.png",
+   "QAP-108-026": "./assetsinstruments/QAP-108-026.png"
+};
+
+function getInstrumentImageUrl(item) {
+    if (!item) return "";
+    
+    // หากส่งเข้ามาเป็น string (เช่น Code หรือ Path)
+    if (typeof item === 'string') {
+        const trimmed = item.trim();
+        if (!trimmed) return "";
+        if (INSTRUMENT_IMAGE_MAP[trimmed]) return resolveInstrumentAssetUrl(INSTRUMENT_IMAGE_MAP[trimmed]);
+        const directKey = Object.keys(INSTRUMENT_IMAGE_MAP).find(k => k.toLowerCase() === trimmed.toLowerCase());
+        if (directKey) return resolveInstrumentAssetUrl(INSTRUMENT_IMAGE_MAP[directKey]);
+        return resolveInstrumentAssetUrl(trimmed);
+    }
+
+    // หาก item มี imageUrl ที่เป็น base64 หรือ URL อื่นๆ ที่กำหนดไว้ชัดเจน
+    if (item.imageUrl && typeof item.imageUrl === 'string' && item.imageUrl.trim() !== "") {
+        const urlTrimmed = item.imageUrl.trim();
+        if (urlTrimmed.startsWith('data:') || /^https?:\/\//i.test(urlTrimmed) || urlTrimmed.startsWith('assetsinstruments/') || urlTrimmed.startsWith('./assetsinstruments/')) {
+            return resolveInstrumentAssetUrl(urlTrimmed);
+        }
+    }
+
+    const clean = (val) => String(val || "").trim().toUpperCase();
+    const normalize = (val) => clean(val).replace(/[^A-Z0-9]/g, "");
+
+    const codeNo = clean(item.code_no);
+    const id = clean(item.id);
+    const barcode = clean(item.code_barcode);
+    const model = clean(item.model);
+    const serial = clean(item.serial);
+    const name = clean(item.name);
+
+    // 1. ตรวจสอบกับ INSTRUMENT_IMAGE_MAP แบบจับคู่ตรงเป๊ะ (Exact or Normalized Key)
+    const imgMapEntries = (typeof INSTRUMENT_IMAGE_MAP !== 'undefined' && INSTRUMENT_IMAGE_MAP) ? Object.entries(INSTRUMENT_IMAGE_MAP) : [];
+    for (const [key, path] of imgMapEntries) {
+        const kUpper = key.toUpperCase();
+        const kNorm = normalize(key);
+        if (
+            (codeNo && (codeNo === kUpper || normalize(codeNo) === kNorm)) ||
+            (id && (id === kUpper || normalize(id) === kNorm)) ||
+            (barcode && (barcode === kUpper || normalize(barcode) === kNorm)) ||
+            (model && (model === kUpper || normalize(model) === kNorm)) ||
+            (serial && (serial === kUpper || normalize(serial) === kNorm))
+        ) {
+            return resolveInstrumentAssetUrl(path);
+        }
+    }
+
+    // 2. ตรวจสอบแบบมี Substring ใน Code No, ID, Barcode, Serial, หรือ Model
+    for (const [key, path] of imgMapEntries) {
+        const kUpper = key.toUpperCase();
+        if (
+            (codeNo && codeNo.includes(kUpper)) ||
+            (id && id.includes(kUpper)) ||
+            (barcode && barcode.includes(kUpper)) ||
+            (model && model.includes(kUpper)) ||
+            (serial && serial.includes(kUpper))
+        ) {
+            return resolveInstrumentAssetUrl(path);
+        }
+    }
+
+    // 3. Fallback: RADIUS GAUGE SET / RADIUS GAUGE / QAP-122-003 -> QAP-122-003.png
+    if (
+        name.includes("RADIUS GAUGE") ||
+        name.includes("RADIUS") ||
+        codeNo.includes("QAP-122-003") || id.includes("QAP-122-003") ||
+        codeNo.includes("122-003") || id.includes("122-003") ||
+        codeNo.startsWith("QAP-122") || id.startsWith("QAP-122")
+    ) {
+        return resolveInstrumentAssetUrl(INSTRUMENT_IMAGE_MAP["QAP-122-003"] || "./assetsinstruments/QAP-122-003.png");
+    }
+
+    // 4. Fallback: CU THICKNESS STANDARD / COATING THICKNESS GAUGE -> QAP-118-007.png
+    if (
+        name.includes("CU THICKNESS") ||
+        name.includes("CU-THICKNESS") ||
+        name.includes("THICKNESS STANDARD") ||
+        name.includes("COATING") ||
+        codeNo.includes("QAP-118-007") || id.includes("QAP-118-007") ||
+        codeNo.includes("QAP-118-009") || id.includes("QAP-118-009") ||
+        codeNo.includes("118-007") || id.includes("118-007") ||
+        codeNo.includes("118-009") || id.includes("118-009")
+    ) {
+        return resolveInstrumentAssetUrl(INSTRUMENT_IMAGE_MAP["QAP-118-007"] || "./assetsinstruments/QAP-118-007.png");
+    }
+
+    // 4. Fallback: FABRIC THICKNESS GAUGE / QAP-118-008 -> QAP-118-008.png
+    if (
+        name.includes("FABRIC") ||
+        codeNo.includes("QAP-118-008") || id.includes("QAP-118-008") ||
+        codeNo.includes("118-008") || id.includes("118-008")
+    ) {
+        return resolveInstrumentAssetUrl(INSTRUMENT_IMAGE_MAP["QAP-118-008"] || "./assetsinstruments/QAP-118-008.png");
+    }
+
+    // 5. Fallback: THICKNESS GAUGE(FEELER) / FEELER GAUGE / กลุ่ม QAP-118 -> QAP-118-005.png
+    if (
+        name.includes("THICKNESS GAUGE") || 
+        name.includes("FEELER") || 
+        name.includes("THICKNESS") ||
+        codeNo.startsWith("QAP-118") || 
+        id.startsWith("QAP-118")
+    ) {
+        return resolveInstrumentAssetUrl(INSTRUMENT_IMAGE_MAP["QAP-118-005"] || "./assetsinstruments/QAP-118-005.png");
+    }
+
+    // 5. Fallback: PIN GAUGE หรือกลุ่ม QAP-109
+    if (name.includes("PIN GAUGE") || name.includes("PINGAUGE") || codeNo.startsWith("QAP-109") || id.startsWith("QAP-109")) {
+        if (codeNo.includes("040") || id.includes("040")) return resolveInstrumentAssetUrl(INSTRUMENT_IMAGE_MAP["QAP-109-040"]);
+        if (codeNo.includes("041") || id.includes("041")) return resolveInstrumentAssetUrl(INSTRUMENT_IMAGE_MAP["QAP-109-041"]);
+        return resolveInstrumentAssetUrl(INSTRUMENT_IMAGE_MAP["QAP-109-039"] || "./assetsinstruments/QAP-109-039.png");
+    }
+
+    // 6. Fallback: DIGIMATIC HEIGHT GAUGE / HEIGHT GAUGE / DHG
+    if (
+        name.includes("DIGIMATIC HEIGHT") ||
+        name.includes("HEIGHT GAUGE") ||
+        name.includes("HEIGHT GAGE") ||
+        name.includes("DHG") ||
+        codeNo.startsWith("DHG") ||
+        id.startsWith("DHG")
+    ) {
+        if (codeNo.includes("1M") || id.includes("1M") || name.includes("1M") || name.includes("1000")) {
+            return resolveInstrumentAssetUrl(INSTRUMENT_IMAGE_MAP["DHG-1M-001"] || "./assetsinstruments/DHG-1M-001.png");
+        }
+        return resolveInstrumentAssetUrl(INSTRUMENT_IMAGE_MAP["DHG-600-004"] || "./assetsinstruments/DHG-600-004.png");
+    }
+
+    // 7. Fallback: QAP NO. 002 / VIBRATION DATA RECORDER / LUTRON MVB-385SD
+    if (
+        codeNo.includes("QAP NO. 002") || id.includes("QAP NO. 002") ||
+        codeNo.includes("QAP NO.002") || id.includes("QAP NO.002") ||
+        codeNo.includes("QAP NO 002") || id.includes("QAP NO 002") ||
+        codeNo.includes("QAP-NO-002") || id.includes("QAP-NO-002") ||
+        codeNo.includes("QAP-NO.-002") || id.includes("QAP-NO.-002") ||
+        codeNo.includes("QAP-002") || id.includes("QAP-002") ||
+        codeNo.includes("QAP002") || id.includes("QAP002") ||
+        codeNo.includes("NO. 002") || id.includes("NO. 002") ||
+        codeNo.includes("NO.002") || id.includes("NO.002") ||
+        model.includes("MVB-385SD") || model.includes("MVB385SD") || model.includes("MVB-385") || model.includes("MVB") ||
+        name.includes("VIBRATION DATA RECORDER") || name.includes("VIBRATION RECORDER") || name.includes("VIBRATION") ||
+        name.includes("SD CARD DATA LOGGER")
+    ) {
+        return resolveInstrumentAssetUrl(INSTRUMENT_IMAGE_MAP["QAP NO. 002"] || "./assetsinstruments/QAP-NO-002.png");
+    }
+
+    return item.imageUrl ? resolveInstrumentAssetUrl(item.imageUrl) : "";
+}
+
+window.INSTRUMENT_IMAGE_MAP = INSTRUMENT_IMAGE_MAP;
+window.getInstrumentImageUrl = getInstrumentImageUrl;
+window.resolveInstrumentAssetUrl = resolveInstrumentAssetUrl;
 // --- ฟังก์ชันทำความสะอาดชื่อ (ลบ Mr. Ms. ฯลฯ) ---
 function cleanSignatureName(name) {
     if (!name) return "";
@@ -5195,7 +5397,8 @@ const localDB = new Dexie("CarrierOfflineDB");
 localDB.version(2).stores({
     pendingClaims: "id, date, sync_status",
     pendingOT: "id, date, sync_status",
-    pending5S: "id, month, sync_status"
+    pending5S: "id, month, sync_status",
+    calibrationMaster: "id, name, next_due" // <--- เพิ่มบรรทัดนี้
 });
 
 // ฟังก์ชันตรวจสอบสถานะเน็ตแบบ Real-time
@@ -5269,459 +5472,18 @@ let aiBrain = { partNoMap: {}, partNameMap: {}, defectToRemarkMap: {}, supplierP
 
 
 const defectDict = {
-    // 1. Burr / เสี้ยน / ขอบคม
-    'burr': 'พบเสี้ยน/ขอบคมจากการตัดเกินมาตรฐาน (Burr found at cut edge)',
-    'burrs': 'พบเสี้ยน/ขอบคมจากการตัดเกินมาตรฐาน (Burr found at cut edge)',
-    'edge burr': 'พบเสี้ยนบริเวณขอบตัดชิ้นงาน (Edge burr found)',
-    'sharp edge': 'พบขอบคมอันตรายเกินมาตรฐาน (Sharp edge defect)',
-    'เสี้ยน': 'พบเสี้ยน/ขอบคมจากการตัดเกินมาตรฐาน (Burr found at cut edge)',
-    'ขอบคม': 'พบขอบคมจากการตัดหรือปั๊มชิ้นงาน (Sharp edge defect)',
-    'คม': 'พบคม/เสี้ยนเกินมาตรฐานบนชิ้นงาน (Burr / Sharp edge defect)',
-
-    // 2. Flash / ครีบ / เนื้อปลิ้น
-    'flash': 'พบครีบ/ฟิล์มพลาสติกเกินบริเวณรอยประกบแม่พิมพ์ (Excess Flash found)',
-    'flashing': 'พบครีบ/ฟิล์มพลาสติกเกินบริเวณรอยประกบแม่พิมพ์ (Excess Flash found)',
-    'parting line flash': 'พบครีบเกินตามแนวรอยประกบแม่พิมพ์ (Parting line flash)',
-    'ครีบ': 'พบครีบ/ฟิล์มพลาสติกเกินบริเวณรอยประกบแม่พิมพ์ (Excess Flash found)',
-    'ครีบเกิน': 'พบครีบเกินมาตรฐานบริเวณชิ้นงาน (Excess flash on part)',
-    'เนื้อปลิ้น': 'พบเนื้อพลาสติก/ยางปลิ้นเกินขนาด (Flash / Overflow defect)',
-
-    // 3. Scratch / รอยขีดข่วน / รอยถลอก
-    'scratch': 'พบรอยขีดข่วน/รอยขูดขีดบนผิวชิ้นงาน (Surface scratch found on part)',
-    'scratches': 'พบรอยขีดข่วน/รอยขูดขีดบนผิวชิ้นงาน (Surface scratches found)',
-    'scratched': 'พบรอยขีดข่วน/รอยขูดขีดบนผิวชิ้นงาน (Surface scratch found)',
-    'scuff': 'พบรอยถลอก/รอยครูดบนผิวชิ้นงาน (Scuff / Abrasion mark found)',
-    'รอยขีดข่วน': 'พบรอยขีดข่วน/รอยขูดขีดบนผิวชิ้นงาน (Surface scratch found on part)',
-    'รอยขีด': 'พบรอยขีดข่วนบนผิวชิ้นงาน (Scratch mark found on surface)',
-    'รอยขูด': 'พบรอยขูดขีดบนผิวชิ้นงาน (Scratch / Scuff mark found)',
-    'เป็นรอย': 'พบรอยขีดข่วน/รอยตำหนิบนผิวชิ้นงาน (Surface mark / Scratch found)',
-    'ถลอก': 'พบรอยถลอกบนพื้นผิวชิ้นงาน (Abrasion / Scuff mark found)',
-
-    // 4. Crack / แตก / ร้าว / หัก / ฉีกขาด
-    'crack': 'พบรอยแตกร้าวบนเนื้อชิ้นงาน (Crack found on part)',
-    'cracked': 'พบรอยแตกร้าวบนเนื้อชิ้นงาน (Crack found on part)',
-    'cracking': 'พบรอยแตกร้าวบนเนื้อชิ้นงาน (Cracking defect)',
-    'broken': 'พบชิ้นงานแตกหักชำรุดเสียหาย (Broken part defect)',
-    'fracture': 'พบการแตกหักเสียหายของโครงสร้างชิ้นงาน (Structural fracture defect)',
-    'tear': 'พบรอยฉีกขาดของชิ้นงาน (Torn / Tear defect)',
-    'torn': 'พบรอยฉีกขาดของชิ้นงาน (Torn / Tear defect)',
-    'รอยแตก': 'พบรอยแตกบนชิ้นงาน (Crack found on part)',
-    'รอยร้าว': 'พบรอยร้าวบนเนื้อชิ้นงาน (Crack / Fracture found on part)',
-    'ร้าว': 'พบรอยแตกร้าวบนเนื้อชิ้นงาน (Crack found on part)',
-    'แตก': 'พบชิ้นงานแตกร้าวเสียหาย (Broken / Cracked part)',
-    'แตกหัก': 'พบชิ้นงานแตกหักชำรุดเสียหาย (Broken / Damaged part)',
-    'หัก': 'พบชิ้นงานหักชำรุด (Broken component / Fracture defect)',
-    'ฉีกขาด': 'พบรอยฉีกขาดของชิ้นงาน (Tear / Ripped defect)',
-
-    // 5. Dent / บุบ / ยุบ / รอยกระแทก
-    'dent': 'พบรอยบุบ/รอยยุบตัวจากการกระแทก (Dent / Impact mark found)',
-    'dented': 'พบรอยบุบ/รอยยุบตัวจากการกระแทก (Dent / Impact mark found)',
-    'impact mark': 'พบรอยกระแทก/รอยกดทับบนชิ้นงาน (Impact / Press mark found)',
-    'บุบ': 'พบรอยบุบ/รอยยุบตัวจากการกระแทก (Dent / Impact mark found)',
-    'รอยบุบ': 'พบรอยบุบ/รอยยุบตัวจากการกระแทก (Dent / Impact mark found)',
-    'ยุบ': 'พบรอยยุบตัวผิดรูปบนชิ้นงาน (Dent / Sink mark found)',
-    'รอยกระแทก': 'พบรอยกระแทกเสียหายบนชิ้นงาน (Impact damage found)',
-    'รอยกดทับ': 'พบรอยกดทับบนผิวชิ้นงาน (Press / Indentation mark)',
-
-    // 6. Bend / Warp / Deform / โก่ง / งอ / บิดเบี้ยว / ผิดรูป
-    'bend': 'พบการโก่งงอผิดรูปไม่ได้ระนาบ (Bending / Warpage defect)',
-    'bent': 'พบการโก่งงอผิดรูปไม่ได้ระนาบ (Bending / Warpage defect)',
-    'bending': 'พบการโก่งงอผิดรูปไม่ได้ระนาบ (Bending / Warpage defect)',
-    'warp': 'พบการบิดงอ/เสียรูปไม่ได้ระนาบ (Warpage / Distorted part)',
-    'warped': 'พบการบิดงอ/เสียรูปไม่ได้ระนาบ (Warpage / Distorted part)',
-    'warpage': 'พบการบิดงอ/เสียรูปไม่ได้ระนาบ (Warpage / Distorted part)',
-    'deform': 'พบชิ้นงานผิดรูปทรง/ไม่ได้สัดส่วนตามสเปก (Deformed part / Out of shape)',
-    'deformed': 'พบชิ้นงานผิดรูปทรง/ไม่ได้สัดส่วนตามสเปก (Deformed part / Out of shape)',
-    'deformation': 'พบชิ้นงานผิดรูปทรง/ไม่ได้สัดส่วนตามสเปก (Deformed part / Out of shape)',
-    'twist': 'พบการบิดเบี้ยวไม่ได้แนวระนาบ (Twisted / Distorted part)',
-    'crooked': 'พบชิ้นงานเบี้ยว/ไม่ตรงแนวมาตรฐาน (Crooked / Misaligned part)',
-    'โก่ง': 'พบการโก่งงอผิดรูปไม่ได้ระนาบ (Bending / Warpage defect)',
-    'โก่งงอ': 'พบการโก่งงอผิดรูปไม่ได้ระนาบ (Bending / Warpage defect)',
-    'งอ': 'พบการงอผิดรูปของชิ้นงาน (Bending defect)',
-    'บิดงอ': 'พบการบิดงอ/เสียรูปไม่ได้ระนาบ (Warpage / Twisted part)',
-    'บิดเบี้ยว': 'พบการบิดเบี้ยวไม่ได้แนวระนาบ (Twisted / Distorted part)',
-    'เบี้ยว': 'พบชิ้นงานเบี้ยว/ไม่ได้ฉากหรือแนวตรง (Crooked / Misaligned part)',
-    'ผิดรูป': 'พบชิ้นงานผิดรูปทรง/เสียรูป (Deformed part / Out of shape)',
-    'คด': 'พบชิ้นงานคดงอไม่ได้แนวตรง (Curved / Distorted part)',
-
-    // 7. Rust / สนิม / ออกไซด์
-    'rust': 'พบคราบสนิม/ออกไซด์บนผิวชิ้นงาน (Rust / Oxidation found on surface)',
-    'rusty': 'พบคราบสนิม/ออกไซด์บนผิวชิ้นงาน (Rust / Oxidation found on surface)',
-    'oxidation': 'พบการเกิดคราบออกไซด์บนผิวโลหะ (Oxidation layer found on surface)',
-    'corrosion': 'พบการกัดกร่อน/สนิมบนผิวชิ้นงาน (Corrosion / Rust defect)',
-    'สนิม': 'พบคราบสนิม/ออกไซด์บนผิวชิ้นงาน (Rust / Oxidation found on surface)',
-    'ขึ้นสนิม': 'พบคราบสนิมขึ้นบนผิวชิ้นงาน (Rust defect found on surface)',
-    'คราบสนิม': 'พบคราบสนิม/ออกไซด์บนผิวชิ้นงาน (Rust / Oxidation found on surface)',
-    'ออกไซด์': 'พบคราบออกไซด์บนผิวชิ้นงาน (Oxidation layer found on surface)',
-
-    // 8. Stain / Dirty / Oil / คราบ / สกปรก / คราบน้ำมัน
-    'oil stain': 'พบคราบน้ำมันเปรอะเปื้อนบนชิ้นงาน (Oil stain contamination found)',
-    'oil leak': 'พบคราบน้ำมันรั่วซึมเปรอะเปื้อน (Oil leakage / Stain contamination)',
-    'stain': 'พบคราบสกปรก/รอยเปื้อนบนผิวชิ้นงาน (Stain / Surface contamination)',
-    'stained': 'พบคราบสกปรก/รอยเปื้อนบนผิวชิ้นงาน (Stain / Surface contamination)',
-    'dirty': 'พบคราบสิ่งสกปรกเปรอะเปื้อน (Dirty / Contaminated surface)',
-    'smudge': 'พบคราบเปื้อน/รอยหมองคล้ำบนผิวงาน (Smudge / Dirty mark found)',
-    'contamination': 'พบสิ่งแปลกปลอม/สิ่งเจือปนในชิ้นงาน (Foreign material / Contamination found)',
-    'foreign material': 'พบสิ่งแปลกปลอมเจือปนในชิ้นงาน (Foreign material contamination)',
-    'foreign matter': 'พบสิ่งแปลกปลอมเจือปนในชิ้นงาน (Foreign matter contamination)',
-    'คราบน้ำมัน': 'พบคราบน้ำมันเปรอะเปื้อนบนชิ้นงาน (Oil stain contamination found)',
-    'น้ำมัน': 'พบคราบน้ำมันเปรอะเปื้อนบนชิ้นงาน (Oil stain found on part)',
-    'สกปรก': 'พบคราบสกปรก/รอยเปื้อนบนผิวชิ้นงาน (Dirty / Stain contamination)',
-    'คราบ': 'พบคราบสกปรก/รอยเปื้อนบนผิวชิ้นงาน (Stain / Contamination found)',
-    'เปื้อน': 'พบคราบเปื้อนบนผิวชิ้นงาน (Stain / Smudge mark found)',
-    'เลอะ': 'พบคราบเปรอะเปื้อนบนผิวชิ้นงาน (Contamination / Dirty mark)',
-    'สิ่งแปลกปลอม': 'พบสิ่งแปลกปลอมเจือปนในชิ้นงาน (Foreign material contamination)',
-    'ปนเปื้อน': 'พบการปนเปื้อนสิ่งแปลกปลอมในชิ้นงาน (Contamination found)',
-
-    // 9. Clog / ตัน / อุดตัน
-    'clog': 'พบการอุดตันของรู/ช่องทางการไหล (Clogged hole / Blocked passage)',
-    'clogged': 'พบการอุดตันของรู/ช่องทางการไหล (Clogged hole / Blocked passage)',
-    'blockage': 'พบการอุดตันกีดขวางช่องทาง (Blocked passage / Clogging defect)',
-    'blocked': 'พบการอุดตันกีดขวางช่องทาง (Blocked passage defect)',
-    'ตัน': 'พบการอุดตันของรู/ช่องทางการไหล (Clogged hole / Blocked passage)',
-    'อุดตัน': 'พบการอุดตันของรู/ช่องทางการไหล (Clogged hole / Blocked passage)',
-    'รูตัน': 'พบรูทางเดินอุดตัน (Clogged hole defect)',
-    'ท่อตัน': 'พบท่อทางเดินอุดตัน (Clogged tube/pipe defect)',
-
-    // 10. Short shot / สั้น / ขาด / ไม่เต็ม
-    'short shot': 'พบชิ้นงานฉีดไม่เต็ม/เนื้อหายจากการขึ้นรูป (Short shot / Incomplete molding)',
-    'short mold': 'พบชิ้นงานฉีดไม่เต็ม/เนื้อหายจากการขึ้นรูป (Short shot / Incomplete molding)',
-    'incomplete molding': 'พบเนื้อชิ้นงานขึ้นรูปไม่สมบูรณ์ (Incomplete molding defect)',
-    'short': 'พบขนาดสั้นกว่ามาตรฐาน/ต่ำกว่าพิกัดแบบ (Undersized / Short dimension)',
-    'undersize': 'พบขนาดเล็กกว่ามาตรฐาน/ต่ำกว่าพิกัดแบบ (Undersized dimension)',
-    'undersized': 'พบขนาดเล็กกว่ามาตรฐาน/ต่ำกว่าพิกัดแบบ (Undersized dimension)',
-    'ฉีดไม่เต็ม': 'พบชิ้นงานฉีดไม่เต็ม/เนื้อหายจากการขึ้นรูป (Short shot / Incomplete molding)',
-    'หล่อไม่เต็ม': 'พบเนื้อชิ้นงานหล่อขึ้นรูปไม่เต็ม (Incomplete casting / Short shot)',
-    'ไม่เต็ม': 'พบชิ้นงานขึ้นรูปไม่เต็มเนื้อ (Short shot / Incomplete form)',
-    'สั้น': 'พบขนาดสั้นกว่ามาตรฐาน/ต่ำกว่าพิกัดแบบ (Undersized / Short dimension)',
-    'สั้นกว่าแบบ': 'พบขนาดความยาวสั้นกว่าสเปก (Short length / Undersize)',
-
-    // 11. Long / Oversize / ยาวเกิน / ขนาดเกิน
-    'oversize': 'พบขนาดใหญ่เกินมาตรฐาน/เกินพิกัดแบบ (Oversized dimension defect)',
-    'oversized': 'พบขนาดใหญ่เกินมาตรฐาน/เกินพิกัดแบบ (Oversized dimension defect)',
-    'over length': 'พบความยาวเกินพิกัดมาตรฐาน (Over-length dimension defect)',
-    'long': 'พบขนาดยาวกว่ามาตรฐาน/เกินพิกัดแบบ (Over-length / Oversized dimension)',
-    'ยาว': 'พบขนาดยาวกว่ามาตรฐาน/เกินพิกัดแบบ (Over-length / Oversized dimension)',
-    'ยาวเกิน': 'พบความยาวเกินพิกัดมาตรฐาน (Over-length dimension defect)',
-    'ขนาดเกิน': 'พบขนาดชิ้นงานใหญ่เกินมาตรฐานกำหนด (Oversized dimension defect)',
-    'เกินสเปก': 'พบขนาดชิ้นงานเกินเกณฑ์มาตรฐาน (Out of specification / Oversize)',
-
-    // 12. Discolor / Color NG / สีเพี้ยน / สีด่าง / สีตก
-    'discolor': 'พบสีเพี้ยน/เฉดสีไม่สม่ำเสมอนอกมาตรฐาน (Discoloration / Color defect)',
-    'discolored': 'พบสีเพี้ยน/เฉดสีไม่สม่ำเสมอนอกมาตรฐาน (Discoloration / Color defect)',
-    'discoloration': 'พบสีเพี้ยน/เฉดสีไม่สม่ำเสมอนอกมาตรฐาน (Discoloration / Color defect)',
-    'color ng': 'พบเฉดสีไม่ตรงตามมาตรฐาน (Color NG / Color mismatch)',
-    'wrong color': 'พบสีชิ้นงานผิดจากสเปกมาตรฐาน (Wrong color defect)',
-    'color mismatch': 'พบเฉดสีไม่ตรงตามมาตรฐาน (Color mismatch defect)',
-    'fade': 'พบสีซีดจางผิดปกติ (Faded color defect)',
-    'faded': 'พบสีซีดจางผิดปกติ (Faded color defect)',
-    'สีเพี้ยน': 'พบสีเพี้ยน/เฉดสีไม่สม่ำเสมอนอกมาตรฐาน (Discoloration / Color defect)',
-    'สีผิด': 'พบสีชิ้นงานผิดจากสเปกมาตรฐาน (Wrong color defect)',
-    'สีด่าง': 'พบสีด่างไม่สม่ำเสมอบนผิวชิ้นงาน (Uneven color / Blotchy surface)',
-    'สีไม่สม่ำเสมอ': 'พบเฉดสีไม่สม่ำเสมอนอกมาตรฐาน (Uneven color tone defect)',
-    'สีซีด': 'พบสีซีดจางผิดปกติ (Faded color defect)',
-
-    // 13. Sink Mark / รอยยุบตัว
-    'sink mark': 'พบรอยยุบตัวของเนื้อวัสดุบนผิวชิ้นงาน (Sink mark defect)',
-    'sinkmark': 'พบรอยยุบตัวของเนื้อวัสดุบนผิวชิ้นงาน (Sink mark defect)',
-    'sink': 'พบรอยยุบตัวของเนื้อวัสดุบนผิวชิ้นงาน (Sink mark defect)',
-    'shrinkage': 'พบการหดตัวยุบตัวของเนื้อวัสดุ (Material shrinkage / Sink mark)',
-    'รอยยุบ': 'พบรอยยุบตัวของเนื้อวัสดุบนผิวชิ้นงาน (Sink mark defect)',
-    'ยุบตัว': 'พบการยุบตัวของเนื้อวัสดุบนผิวชิ้นงาน (Sink mark / Shrinkage)',
-    'เนื้อยุบ': 'พบเนื้อชิ้นงานยุบตัวผิดรูป (Sink mark defect)',
-
-    // 14. Pin hole / Void / Porosity / รูทะลุ / ตามด
-    'pinhole': 'พบรูตามด/โพรงฟองอากาศในเนื้อชิ้นงาน (Pinhole / Porosity defect)',
-    'pin hole': 'พบรูตามด/โพรงฟองอากาศในเนื้อชิ้นงาน (Pinhole / Porosity defect)',
-    'porosity': 'พบรูพรุนตามดในเนื้อวัสดุ (Porosity / Internal void defect)',
-    'void': 'พบโพรงอากาศในเนื้อชิ้นงาน (Void / Cavity defect)',
-    'blowhole': 'พบโพรงฟองอากาศในเนื้อโลหะหรือพลาสติก (Blowhole defect)',
-    'puncture': 'พบรูทะลุเสียหายบนชิ้นงาน (Puncture / Hole defect)',
-    'ตามด': 'พบรูตามด/โพรงฟองอากาศในเนื้อชิ้นงาน (Pinhole / Porosity defect)',
-    'รูตามด': 'พบรูตามด/โพรงฟองอากาศในเนื้อชิ้นงาน (Pinhole defect)',
-    'รูพรุน': 'พบรูพรุนตามดในเนื้อวัสดุ (Porosity defect)',
-    'รูทะลุ': 'พบรูทะลุเสียหายบนชิ้นงาน (Puncture / Through hole defect)',
-    'เป็นรู': 'พบชิ้นงานมีรูทะลุผิดปกติ (Hole defect found)',
-    'ทะลุ': 'พบการทะลุเสียหายบนชิ้นงาน (Puncture / Pierced defect)',
-
-    // 15. Leak / รั่ว / ซึม
-    'leak': 'พบการรั่วซึม/ตรวจสอบพบจุดรั่วไหล (Leakage detected)',
-    'leaking': 'พบการรั่วซึม/ตรวจสอบพบจุดรั่วไหล (Leakage detected)',
-    'leakage': 'พบการรั่วซึม/ตรวจสอบพบจุดรั่วไหล (Leakage detected)',
-    'seep': 'พบการซึมของของเหลว/สารเคมี (Seepage defect)',
-    'seepage': 'พบการซึมของของเหลว/สารเคมี (Seepage defect)',
-    'รั่ว': 'พบการรั่วซึม/ตรวจสอบพบจุดรั่วไหล (Leakage detected)',
-    'รั่วซึม': 'พบการรั่วซึม/ตรวจสอบพบจุดรั่วไหล (Leakage detected)',
-    'น้ำรั่ว': 'พบการรั่วไหลของน้ำ/ของเหลว (Water leakage detected)',
-    'น้ำยาแอร์รั่ว': 'พบการรั่วไหลของสารทำความเย็น (Refrigerant leakage detected)',
-    'แก๊สรั่ว': 'พบการรั่วไหลของแก๊ส (Gas leakage detected)',
-    'ซึม': 'พบการซึมของของเหลว/สารเคมี (Seepage defect)',
-
-    // 16. Loose / หลวม / คลอน
-    'loose': 'พบชิ้นงานหลวมคลอน/ประกอบไม่แน่นหนา (Loose assembly / Poor fit)',
-    'looseness': 'พบชิ้นงานหลวมคลอน/ประกอบไม่แน่นหนา (Loose assembly / Poor fit)',
-    'wobble': 'พบชิ้นงานโยกคลอนไม่มั่นคง (Wobbling / Loose assembly)',
-    'wobbly': 'พบชิ้นงานโยกคลอนไม่มั่นคง (Wobbling / Loose assembly)',
-    'หลวม': 'พบชิ้นงานหลวมคลอน/ประกอบไม่แน่นหนา (Loose assembly / Poor fit)',
-    'คลอน': 'พบชิ้นงานโยกคลอนไม่แน่น (Loose / Wobbling part)',
-    'โยก': 'พบชิ้นงานโยกคลอนไม่แน่นหนา (Loose assembly defect)',
-    'ไม่แน่น': 'พบชิ้นงานประกอบไม่แน่นหนา (Loose assembly defect)',
-
-    // 17. Tight / ฝืด / แน่นเกินไป
-    'tight fit': 'พบชิ้นงานฝืดแน่นเกินขนาดมาตรฐาน (Tight fit defect)',
-    'tight': 'พบชิ้นงานฝืดแน่นเกินขนาดมาตรฐาน (Tight fit / High friction)',
-    'stiff': 'พบการเคลื่อนไหวฝืดแข็งผิดปกติ (Stiff / High resistance defect)',
-    'hard to turn': 'พบการหมุนฝืดติดขัด (Hard to turn / Stiff rotation)',
-    'ฝืด': 'พบชิ้นงานฝืดแน่นเกินขนาดมาตรฐาน (Tight fit / High friction)',
-    'แน่น': 'พบชิ้นงานแน่นเกินขนาดมาตรฐานประกอบยาก (Tight fit defect)',
-    'แน่นเกินไป': 'พบชิ้นงานแน่นเกินขนาดมาตรฐานประกอบยาก (Tight fit defect)',
-    'หมุนฝืด': 'พบการหมุนฝืดติดขัดเกินมาตรฐาน (Stiff rotation defect)',
-
-    // 18. Missing / ขาดหาย / ชิ้นส่วนไม่ครบ
-    'missing part': 'พบชิ้นส่วนสูญหาย/ประกอบไม่ครบถ้วน (Missing component defect)',
-    'missing component': 'พบชิ้นส่วนสูญหาย/ประกอบไม่ครบถ้วน (Missing component defect)',
-    'missing': 'พบชิ้นส่วนสูญหาย/ประกอบไม่ครบถ้วน (Missing component defect)',
-    'lost': 'พบชิ้นส่วนสูญหาย (Lost / Missing part)',
-    'no part': 'พบไม่มีชิ้นส่วนประกอบมาด้วย (No part / Missing component)',
-    'incomplete part': 'พบชิ้นส่วนประกอบไม่ครบถ้วน (Incomplete assembly)',
-    'ขาด': 'พบชิ้นส่วนสูญหาย/ประกอบไม่ครบถ้วน (Missing component defect)',
-    'หาย': 'พบชิ้นส่วนสูญหาย (Missing part defect)',
-    'ไม่มี': 'พบไม่มีชิ้นส่วนติดตั้งมาด้วย (Missing component)',
-    'ไม่ครบ': 'พบชิ้นส่วนประกอบไม่ครบถ้วน (Incomplete assembly defect)',
-    'ของไม่ครบ': 'พบชิ้นส่วนประกอบไม่ครบถ้วน (Incomplete assembly defect)',
-    'ชิ้นส่วนขาด': 'พบชิ้นส่วนสูญหาย/ประกอบไม่ครบถ้วน (Missing component defect)',
-
-    // 19. Wrong Part / Mixed / ผิดรุ่น / ผิดสเปค / ปะปน
-    'wrong part': 'พบชิ้นงานผิดรุ่น/ผิดสเปก/มีการปะปน (Wrong part / Mixed model)',
-    'wrong model': 'พบชิ้นงานผิดรุ่นจากใบสั่งผลิต (Wrong model defect)',
-    'wrong spec': 'พบชิ้นงานผิดสเปกจากข้อกำหนด (Incorrect specification defect)',
-    'mixed part': 'พบชิ้นงานปะปนรุ่นหรือสเปกอื่นมา (Mixed part defect)',
-    'mixed': 'พบชิ้นงานปะปนรุ่นหรือสเปกอื่นมา (Mixed part defect)',
-    'ผิดรุ่น': 'พบชิ้นงานผิดรุ่น/ผิดสเปก/มีการปะปน (Wrong part / Mixed model)',
-    'ผิดสเปค': 'พบชิ้นงานผิดสเปกจากข้อกำหนด (Incorrect specification defect)',
-    'ผิดสเปก': 'พบชิ้นงานผิดสเปกจากข้อกำหนด (Incorrect specification defect)',
-    'ผิดแบบ': 'พบชิ้นงานผิดแบบจาก Drawing (Wrong drawing spec defect)',
-    'ผิดเบอร์': 'พบชิ้นงานผิดเบอร์/ผิดรหัส (Wrong part number defect)',
-    'ปะปน': 'พบชิ้นงานปะปนรุ่นหรือสเปกอื่นมา (Mixed part defect)',
-    'ปนรุ่น': 'พบชิ้นงานปนรุ่นอื่นเข้ามาในล็อต (Mixed model defect)',
-
-    // 20. Rough / ผิวหยาบ / ขรุขระ
-    'rough surface': 'พบผิวสัมผัสหยาบ/ขรุขระไม่ได้มาตรฐาน (Rough surface defect)',
-    'rough': 'พบผิวสัมผัสหยาบ/ขรุขระไม่ได้มาตรฐาน (Rough surface defect)',
-    'uneven': 'พบพื้นผิวไม่เรียบสม่ำเสมอ (Uneven surface defect)',
-    'หยาบ': 'พบผิวสัมผัสหยาบ/ขรุขระไม่ได้มาตรฐาน (Rough surface defect)',
-    'ผิวหยาบ': 'พบผิวสัมผัสหยาบ/ขรุขระไม่ได้มาตรฐาน (Rough surface defect)',
-    'ขรุขระ': 'พบพื้นผิวขรุขระไม่ได้มาตรฐาน (Rough / Uneven surface defect)',
-    'ไม่เรียบ': 'พบพื้นผิวไม่เรียบสม่ำเสมอ (Uneven surface defect)',
-
-    // 21. Bubble / Blister / ฟองอากาศ / ผิวพอง
-    'air bubble': 'พบฟองอากาศในเนื้อหรือผิวชิ้นงาน (Air bubble defect)',
-    'bubble': 'พบฟองอากาศในเนื้อหรือผิวชิ้นงาน (Air bubble defect)',
-    'blister': 'พบผิวพองบวมเป็นตุ่มฟอง (Blister defect on surface)',
-    'พอง': 'พบผิวพองบวมเป็นตุ่มฟอง (Blister defect on surface)',
-    'ฟองอากาศ': 'พบฟองอากาศในเนื้อหรือผิวชิ้นงาน (Air bubble defect)',
-    'ผิวพอง': 'พบผิวพองบวมเป็นตุ่มฟอง (Blister defect on surface)',
-    'ผิวบวม': 'พบผิวบวมพองผิดรูป (Blister / Bulge defect)',
-
-    // 22. Gap / ช่องว่าง / อ้า / ไม่แนบ
-    'gap': 'พบช่องว่าง/ชิ้นงานประกอบไม่แนบสนิท (Gap / Improper alignment)',
-    'not flush': 'พบชิ้นงานประกอบไม่เรียบสนิทเป็นแนวเดียวกัน (Not flush defect)',
-    'clearance': 'พบช่องว่างระยะห่างไม่ได้ตามแบบ (Improper gap / clearance)',
-    'ห่าง': 'พบช่องว่าง/ชิ้นงานประกอบห่างเกินสเปก (Excessive gap defect)',
-    'อ้า': 'พบชิ้นงานอ้าออก/ประกอบไม่แนบสนิท (Gap / Not flush defect)',
-    'ช่องว่าง': 'พบช่องว่าง/ชิ้นงานประกอบไม่แนบสนิท (Gap / Improper alignment)',
-    'ไม่แนบ': 'พบชิ้นงานประกอบไม่แนบสนิท (Not flush / Gap defect)',
-    'ไม่ชิด': 'พบชิ้นงานประกอบไม่แนบชิดตามสเปก (Gap / Improper alignment)',
-
-    // 23. Thread NG / เกลียวหวาน / เกลียวล้ม / ไม่มีเกลียว
-    'no thread': 'พบชิ้นงานไม่มีเกลียว/ไม่ได้ต๊าปเกลียว (No thread / Missing thread)',
-    'thread missing': 'พบชิ้นงานไม่มีเกลียว/ไม่ได้ต๊าปเกลียว (No thread / Missing thread)',
-    'stripped thread': 'พบเกลียวหวาน/เกลียวรูดขันไม่ได้ (Stripped thread defect)',
-    'damaged thread': 'พบเกลียวล้ม/เกลียวชำรุดเสียหาย (Damaged thread defect)',
-    'cross thread': 'พบปัญหาปีนเกลียว/เกลียวขัด (Cross thread defect)',
-    'thread ng': 'พบปัญหาเกลียวชำรุด/เกลียวหวานไม่ได้มาตรฐาน (Thread NG defect)',
-    'ไม่มีเกลียว': 'พบชิ้นงานไม่มีเกลียว/ไม่ได้ต๊าปเกลียว (No thread / Missing thread)',
-    'ลืมต๊าปเกลียว': 'พบชิ้นงานไม่ได้ต๊าปเกลียว (Missing thread tapping defect)',
-    'เกลียวหวาน': 'พบเกลียวหวาน/เกลียวรูดขันไม่แน่น (Stripped thread defect)',
-    'เกลียวล้ม': 'พบเกลียวล้ม/เกลียวชำรุดขันไม่ได้ (Damaged thread defect)',
-    'เกลียวชำรุด': 'พบเกลียวชำรุดเสียหาย (Damaged thread defect)',
-    'เกลียวรูด': 'พบเกลียวรูด/เกลียวหวาน (Stripped thread defect)',
-    'ปีนเกลียว': 'พบปัญหาปีนเกลียวขณะขันประกอบ (Cross thread defect)',
-
-    // 24. Weld / Spatter / สะเก็ดเชื่อม / รอยเชื่อม
-    'weld spatter': 'พบเม็ดสะเก็ดเชื่อมติดบนชิ้นงาน (Weld spatter contamination)',
-    'spatter': 'พบเม็ดสะเก็ดเชื่อมติดบนชิ้นงาน (Weld spatter contamination)',
-    'cold weld': 'พบรอยเชื่อมไม่ติด/แนวเชื่อมไม่สมบูรณ์ (Cold weld / Incomplete weld)',
-    'incomplete weld': 'พบรอยเชื่อมไม่สมบูรณ์/แนวเชื่อมขาด (Incomplete weld defect)',
-    'poor weld': 'พบคุณภาพรอยเชื่อมไม่ได้มาตรฐาน (Defective weld defect)',
-    'weld ng': 'พบคุณภาพรอยเชื่อมไม่ได้มาตรฐาน (Weld NG defect)',
-    'สะเก็ดเชื่อม': 'พบเม็ดสะเก็ดเชื่อมติดบนชิ้นงาน (Weld spatter contamination)',
-    'เม็ดสะเก็ด': 'พบเม็ดสะเก็ดเชื่อมติดบนชิ้นงาน (Weld spatter contamination)',
-    'เชื่อมไม่ติด': 'พบรอยเชื่อมไม่ติด/แนวเชื่อมหลุด (Incomplete / Cold weld)',
-    'รอยเชื่อมไม่สมบูรณ์': 'พบรอยเชื่อมไม่สมบูรณ์/แนวเชื่อมขาด (Incomplete weld defect)',
-    'แนวเชื่อมขาด': 'พบแนวเชื่อมขาดตอนไม่ต่อเนื่อง (Incomplete weld seam)',
-
-    // 25. Silver Streak / รอยซิลเวอร์
-    'silver streak': 'พบรอยซิลเวอร์/ริ้วสีเงินบนผิวงานฉีดพลาสติก (Silver streak defect)',
-    'silver mark': 'พบรอยซิลเวอร์/ริ้วสีเงินบนผิวงานฉีดพลาสติก (Silver streak defect)',
-    'silver': 'พบรอยซิลเวอร์/ริ้วสีเงินบนผิวงานฉีดพลาสติก (Silver streak defect)',
-    'รอยซิลเวอร์': 'พบรอยซิลเวอร์/ริ้วสีเงินบนผิวงานฉีดพลาสติก (Silver streak defect)',
-    'ริ้วเงิน': 'พบรอยริ้วสีเงินบนผิวชิ้นงานฉีด (Silver streak defect)',
-
-    // 26. Weld Line / รอยประสานเนื้อ
-    'weld line': 'พบรอยต่อประสานเนื้อพลาสติกเด่นชัดเกินสเปก (Weld line defect)',
-    'knit line': 'พบรอยต่อประสานเนื้อพลาสติกเด่นชัดเกินสเปก (Knit line defect)',
-    'meld line': 'พบรอยต่อประสานเนื้อพลาสติกเด่นชัดเกินสเปก (Meld line defect)',
-    'รอยประสาน': 'พบรอยต่อประสานเนื้อพลาสติกเด่นชัดเกินสเปก (Weld line defect)',
-    'รอยประกบ': 'พบรอยประกบประสานเนื้อเด่นชัด (Weld line / Knit line defect)',
-
-    // 27. Dimension NG / ขนาดไม่ได้ / นอกพิกัด
-    'dimension ng': 'พบขนาดชิ้นงานไม่ได้ตามสเปก/นอกพิกัดความเผื่อ (Dimension out of tolerance)',
-    'dimension': 'พบขนาดชิ้นงานไม่ได้ตามสเปก/นอกพิกัดความเผื่อ (Dimension out of tolerance)',
-    'out of spec': 'พบค่าไม่ได้ตามข้อกำหนดมาตรฐาน (Out of specification)',
-    'off spec': 'พบค่าไม่ได้ตามข้อกำหนดมาตรฐาน (Out of specification)',
-    'size ng': 'พบขนาดชิ้นงานไม่ได้ตามสเปก (Size NG defect)',
-    'ขนาดไม่ได้': 'พบขนาดชิ้นงานไม่ได้ตามสเปก/นอกพิกัดความเผื่อ (Dimension out of tolerance)',
-    'นอกพิกัด': 'พบขนาดชิ้นงานนอกพิกัดความเผื่อที่กำหนด (Out of tolerance defect)',
-    'ไม่ได้สเปก': 'พบชิ้นงานไม่ได้ตามสเปกมาตรฐาน (Out of specification)',
-    'ตกสเปค': 'พบชิ้นงานตกสเปกมาตรฐาน (Out of specification defect)',
-
-    // 28. Unbalance / Vibration / ไม่สมดุล / สั่น / แกว่ง
-    'unbalance': 'พบความไม่สมดุล/เกิดการแกว่งสั่นขณะหมุนทดสอบ (Unbalanced / Vibration during operation)',
-    'unbalanced': 'พบความไม่สมดุล/เกิดการแกว่งสั่นขณะหมุนทดสอบ (Unbalanced / Vibration during operation)',
-    'vibration': 'พบการสั่นสะเทือนผิดปกติขณะทำงาน (Abnormal vibration detected)',
-    'vibrate': 'พบการสั่นสะเทือนผิดปกติขณะทำงาน (Abnormal vibration detected)',
-    'wobbling': 'พบการแกว่งสั่นไม่ได้ศูนย์ (Wobbling / Runout defect)',
-    'ไม่สมดุล': 'พบความไม่สมดุล/เกิดการแกว่งสั่นขณะหมุนทดสอบ (Unbalanced / Vibration during operation)',
-    'แกว่ง': 'พบการแกว่งสั่นไม่ได้ศูนย์ขณะหมุน (Wobbling / Runout defect)',
-    'สั่น': 'พบการสั่นสะเทือนผิดปกติขณะทำงาน (Abnormal vibration detected)',
-    'สั่นสะเทือน': 'พบการสั่นสะเทือนผิดปกติขณะทำงาน (Abnormal vibration detected)',
-
-    // 29. Burn Mark / รอยไหม้
-    'burn mark': 'พบรอยไหม้/รอยเกรียมจากการขึ้นรูปหรือความร้อน (Burn mark defect)',
-    'burn': 'พบรอยไหม้/รอยเกรียมจากการขึ้นรูปหรือความร้อน (Burn mark defect)',
-    'burnt': 'พบรอยไหม้/รอยเกรียมจากการขึ้นรูปหรือความร้อน (Burn mark defect)',
-    'scorched': 'พบรอยเกรียมไหม้บนผิวชิ้นงาน (Scorched surface defect)',
-    'ไหม้': 'พบรอยไหม้/รอยเกรียมจากการขึ้นรูปหรือความร้อน (Burn mark defect)',
-    'รอยไหม้': 'พบรอยไหม้/รอยเกรียมจากการขึ้นรูปหรือความร้อน (Burn mark defect)',
-    'เกรียม': 'พบรอยเกรียมไหม้บนผิวชิ้นงาน (Scorched mark defect)',
-
-    // 30. Peel / Peeling / หลุดลอก / สีลอก
-    'paint peel': 'พบสีพ่นหลุดลอก/การยึดเกาะสีไม่สมบูรณ์ (Paint peeling defect)',
-    'peel': 'พบการหลุดลอกของผิวเคลือบหรือสีพ่น (Coating / Paint peeling off)',
-    'peeling': 'พบการหลุดลอกของผิวเคลือบหรือสีพ่น (Coating / Paint peeling off)',
-    'flaking': 'พบผิวเคลือบหลุดร่อนเป็นแผ่น (Flaking / Peeling defect)',
-    'ลอก': 'พบการหลุดลอกของผิวเคลือบหรือสีพ่น (Coating / Paint peeling off)',
-    'หลุดลอก': 'พบการหลุดลอกของผิวเคลือบหรือสีพ่น (Coating / Paint peeling off)',
-    'สีลอก': 'พบสีพ่นหลุดลอก/การยึดเกาะสีไม่สมบูรณ์ (Paint peeling defect)',
-    'สีร่อน': 'พบสีพ่นหลุดร่อนเป็นแผ่น (Paint flaking defect)',
-
-    // 31. Dust / ฝุ่น
-    'dust': 'พบคราบฝุ่นละอองเกาะสะสมบนชิ้นงาน (Dust contamination on part)',
-    'dusty': 'พบคราบฝุ่นละอองเกาะสะสมบนชิ้นงาน (Dust contamination on part)',
-    'ฝุ่น': 'พบคราบฝุ่นละอองเกาะสะสมบนชิ้นงาน (Dust contamination on part)',
-    'คราบฝุ่น': 'พบคราบฝุ่นละอองเกาะสะสมบนชิ้นงาน (Dust contamination on part)',
-
-    // 32. Misaligned / Offset / Position NG / เบี้ยว / เอียง
-    'misaligned': 'พบตำแหน่งติดตั้งผิดพลาด/ชิ้นงานเยื้องศูนย์ (Misaligned / Offset position)',
-    'misalignment': 'พบตำแหน่งติดตั้งผิดพลาด/ชิ้นงานเยื้องศูนย์ (Misaligned / Offset position)',
-    'position ng': 'พบตำแหน่งประกอบผิดพลาดนอกเกณฑ์ (Position NG defect)',
-    'offset': 'พบตำแหน่งชิ้นงานเยื้องศูนย์ (Offset position defect)',
-    'skew': 'พบชิ้นงานเอียงไม่ได้ฉาก (Skewed / Misaligned defect)',
-    'ตำแหน่งผิด': 'พบตำแหน่งติดตั้งผิดพลาด/ชิ้นงานเยื้องศูนย์ (Misaligned / Offset position)',
-    'เยื้องศูนย์': 'พบตำแหน่งชิ้นงานเยื้องศูนย์ (Offset position defect)',
-    'เอียง': 'พบชิ้นงานเอียงไม่ได้ฉากหรือแนวตรง (Skewed / Tilted defect)',
-
-    // 33. Barcode / Label / Sticker / บาร์โค้ด / ฉลาก
-    'barcode ng': 'พบบาร์โค้ดไม่ชัดเจน/ยิงอ่านไม่ได้ (Unreadable / Defective barcode)',
-    'unreadable barcode': 'พบบาร์โค้ดไม่ชัดเจน/ยิงอ่านไม่ได้ (Unreadable / Defective barcode)',
-    'label ng': 'พบฉลาก/สติกเกอร์ไม่ถูกต้องหรือไม่ชัดเจน (Defective label / sticker)',
-    'sticker ng': 'พบสติกเกอร์ชำรุด/ติดผิดตำแหน่ง (Defective / Misplaced sticker)',
-    'บาร์โค้ด': 'พบบาร์โค้ดไม่ชัดเจน/ยิงอ่านไม่ได้ (Unreadable / Defective barcode)',
-    'สติกเกอร์': 'พบสติกเกอร์ชำรุด/ติดผิดตำแหน่ง (Defective / Misplaced sticker)',
-    'ฉลาก': 'พบฉลากไม่ถูกต้องหรือไม่ชัดเจน (Defective label / text)',
-    'ป้าย': 'พบป้ายแสดงข้อมูลชำรุดหรือไม่ชัดเจน (Defective label defect)',
-
-    // 34. Assembly / ใส่ไม่เข้า / ประกอบไม่ได้
-    'cannot assemble': 'พบปัญหาชิ้นงานประกอบไม่ลงล็อก/ใส่ไม่เข้า (Assembly difficulty / Cannot fit)',
-    'cannot fit': 'พบปัญหาชิ้นงานประกอบไม่ลงล็อก/ใส่ไม่เข้า (Assembly difficulty / Cannot fit)',
-    'assembly issue': 'พบปัญหาในการประกอบชิ้นงาน (Assembly issue defect)',
-    'ประกอบไม่ได้': 'พบปัญหาชิ้นงานประกอบไม่ลงล็อก/ใส่ไม่เข้า (Assembly difficulty / Cannot fit)',
-    'ใส่ไม่เข้า': 'พบปัญหาชิ้นงานใส่ไม่เข้า/ประกอบไม่ลงตำแหน่ง (Cannot fit defect)',
-    'ไม่ลงล็อก': 'พบชิ้นงานประกอบไม่ลงล็อกตำแหน่ง (Assembly misalignment defect)',
-
-    // 35. Glue / Adhesive / คราบกาว / กาวเยิ้ม / กาวไม่ติด
-    'excess glue': 'พบคราบกาวเยิ้มเปรอะเปื้อนเกินมาตรฐาน (Excess glue contamination)',
-    'glue ng': 'พบคราบกาวเยิ้ม/การยึดติดของกาวไม่สมบูรณ์ (Glue defect / Adhesive failure)',
-    'adhesive ng': 'พบประสิทธิภาพการยึดติดของกาวไม่ได้มาตรฐาน (Adhesive failure defect)',
-    'กาวเยิ้ม': 'พบคราบกาวเยิ้มเปรอะเปื้อนเกินมาตรฐาน (Excess glue contamination)',
-    'คราบกาว': 'พบคราบกาวเปรอะเปื้อนบนผิวชิ้นงาน (Glue stain contamination)',
-    'กาวไม่ติด': 'พบกาวไม่ยึดติด/กาวหลุดร่อน (Adhesive failure defect)',
-    'กาวหลุด': 'พบกาวหลุดร่อนจากการยึดติด (Glue detachment defect)',
-    'กาว': 'พบคราบกาว/ปัญหาการยึดติดของกาว (Adhesive / Glue defect)',
-
-    // 36. Tape / เทป
-    'loose tape': 'พบเทปติดไม่แน่น/เทปหลุดลอก (Loose / Detached tape defect)',
-    'tape ng': 'พบเทปติดไม่แน่น/ตำแหน่งการติดเทปไม่ถูกต้อง (Tape loose / Misplaced tape)',
-    'เทปหลุด': 'พบเทปติดไม่แน่น/เทปหลุดลอก (Loose / Detached tape defect)',
-    'เทปเบี้ยว': 'พบการติดเทปเบี้ยวเอียงผิดตำแหน่ง (Misplaced / Skewed tape)',
-    'เทป': 'พบปัญหาเทปหลุดลอก/ติดเทปผิดตำแหน่ง (Tape defect)',
-
-    // 37. Solder / บัดกรี / ตะกั่ว
-    'cold solder': 'พบจุดบัดกรีไม่สมบูรณ์/บัดกรีด้าน (Cold solder defect)',
-    'solder bridge': 'พบตะกั่วบัดกรีลัดวงจรข้ามจุด (Solder bridge defect)',
-    'solder ng': 'พบจุดบัดกรีไม่สมบูรณ์/ตะกั่วบัดกรีมีตำหนิ (Solder defect)',
-    'no solder': 'พบไม่มีการบัดกรี/ลืมบัดกรีจุดเชื่อมต่อ (No solder / Missing solder)',
-    'บัดกรี': 'พบจุดบัดกรีไม่สมบูรณ์/ตะกั่วบัดกรีมีตำหนิ (Solder defect)',
-    'จุดบัดกรี': 'พบจุดบัดกรีไม่สมบูรณ์ตามมาตรฐาน (Defective solder point)',
-    'ตะกั่วช็อต': 'พบตะกั่วบัดกรีลัดวงจรข้ามจุด (Solder bridge defect)',
-    'บัดกรีไม่ติด': 'พบตะกั่วบัดกรีไม่ยึดติด/หลุด (Cold solder / Detached solder)',
-
-    // 38. Short Circuit / ไฟช็อต / ลัดวงจร
-    'short circuit': 'พบการลัดวงจรทางไฟฟ้า/ค่าความต้านทานผิดปกติ (Short circuit / Electrical fault)',
-    'electrical short': 'พบการลัดวงจรทางไฟฟ้า (Electrical short circuit defect)',
-    'ช็อต': 'พบการลัดวงจรทางไฟฟ้า/ชิ้นงานช็อต (Short circuit defect)',
-    'ลัดวงจร': 'พบการลัดวงจรทางไฟฟ้า/ค่าความต้านทานผิดปกติ (Short circuit / Electrical fault)',
-
-    // 39. Open Circuit / วงจรเปิด / สายขาด
-    'open circuit': 'พบวงจรเปิด/สายสัญญาณหรือสายไฟขาด (Open circuit / Broken wire detected)',
-    'broken wire': 'พบสายไฟขาดชำรุดเสียหาย (Broken wire defect)',
-    'wire broken': 'พบสายไฟขาดชำรุดเสียหาย (Broken wire defect)',
-    'cut wire': 'พบสายไฟถูกตัดหรือขาดชำรุด (Cut / Severed wire defect)',
-    'สายขาด': 'พบสายไฟหรือสายสัญญาณขาดชำรุด (Broken wire defect)',
-    'วงจรเปิด': 'พบวงจรเปิด/สัญญาณไม่เชื่อมต่อ (Open circuit defect)',
-
-    // 40. Abnormal Noise / เสียงดัง
-    'abnormal noise': 'พบเสียงการทำงานผิดปกติขณะทดสอบ (Abnormal noise detected during operation)',
-    'noise': 'พบเสียงการทำงานผิดปกติขณะทดสอบ (Abnormal noise detected during operation)',
-    'loud noise': 'พบเสียงดังผิดปกติเกินเกณฑ์มาตรฐาน (Loud abnormal noise defect)',
-    'เสียงดัง': 'พบเสียงการทำงานผิดปกติขณะทดสอบ (Abnormal noise detected during operation)',
-    'เสียงผิดปกติ': 'พบเสียงการทำงานผิดปกติขณะทดสอบ (Abnormal noise detected during operation)',
-    'มีเสียงดัง': 'พบเสียงดังผิดปกติขณะเดินเครื่องทดสอบ (Abnormal noise detected)',
-
-    // 41. Reverse Polarity / สลับขั้ว
-    'reverse polarity': 'พบการต่อขั้วผิดพลาด/สลับสายวงจร (Reverse polarity / Incorrect wiring)',
-    'reverse wiring': 'พบการต่อสายสลับขั้ววงจร (Reverse wiring defect)',
-    'สลับขั้ว': 'พบการต่อขั้วผิดพลาด/สลับสายวงจร (Reverse polarity / Incorrect wiring)',
-    'ต่อสายผิด': 'พบการต่อสายไฟผิดตำแหน่ง/สลับขั้ว (Incorrect wiring connection)',
-    'สลับสาย': 'พบการสลับสายไฟผิดตำแหน่ง (Swapped wiring defect)',
-
-    // 42. Packaging / กล่องชำรุด / ลังบุบ
-    'carton damage': 'พบบรรจุภัณฑ์เสียหาย/กล่องชำรุดกระทบต่อชิ้นงาน (Damaged packaging / Carton dented)',
-    'damaged box': 'พบกล่องบรรจุภัณฑ์บุบชำรุดเสียหาย (Damaged box / Carton defect)',
-    'packaging ng': 'พบบรรจุภัณฑ์เสียหายไม่ได้มาตรฐาน (Packaging NG defect)',
-    'กล่องบุบ': 'พบกล่องบรรจุภัณฑ์บุบชำรุดเสียหาย (Dented carton / Damaged box)',
-    'กล่องแตก': 'พบกล่องบรรจุภัณฑ์แตกเสียหาย (Broken / Torn carton)',
-    'หีบห่อเสียหาย': 'พบบรรจุภัณฑ์หีบห่อเสียหายชำรุด (Damaged packaging defect)',
-
-    // 43. Odor / Smell / กลิ่นไหม้ / กลิ่นเคมี
-    'burnt smell': 'พบกลิ่นไหม้ผิดปกติจากชิ้นงาน (Abnormal burning odor detected)',
-    'chemical odor': 'พบกลิ่นเคมีรุนแรงผิดปกติ (Strong chemical odor detected)',
-    'bad odor': 'พบกลิ่นผิดปกติจากชิ้นงาน (Abnormal odor detected)',
-    'smell': 'พบกลิ่นผิดปกติจากชิ้นงาน (Abnormal odor detected)',
-    'กลิ่นไหม้': 'พบกลิ่นไหม้ผิดปกติจากชิ้นงาน (Abnormal burning odor detected)',
-    'กลิ่นเคมี': 'พบกลิ่นเคมีรุนแรงผิดปกติ (Strong chemical odor detected)',
-    'กลิ่นเหม็น': 'พบกลิ่นผิดปกติจากชิ้นงาน (Abnormal odor detected)'
+    'flash': 'พบครีบ/ฟิล์มเกินบริเวณชิ้นงาน',
+    'burr': 'พบเสี้ยน/ขอบคมจากการตัด',
+    'clog': 'พบการอุดตันของรู/ช่องทาง',
+    'scratch': 'พบรอยขีดข่วนบนผิวชิ้นงาน',
+    'crack': 'พบรอยร้าวบนชิ้นงาน',
+    'dent': 'พบรอยบุบ/ยุบตัว',
+    'stain': 'พบคราบสกปรก/รอยเปื้อน',
+    'short': 'พบขนาดสั้นกว่ามาตรฐาน',
+    'bend': 'พบการโก่งงอผิดรูป',
+    'discolor': 'พบสีเพี้ยนจากมาตรฐาน',
+    'crooked': 'พบชิ้นงานเบี้ยว/ไม่ตรงแนว',
+    'peel': 'พบการหลุดล่อน/ลอกของผิวชิ้นงาน'
 };
 
 document.addEventListener('contextmenu', e => e.preventDefault());
@@ -8569,12 +8331,6 @@ async function checkDeepLinkAndAutoLogin() {
     if (!params.email) return; // ไม่มี email ใน URL ก็ไม่ต้องทำอะไร
 
     console.log("🔗 Deep Link Auto-Login for:", params.email);
-    
-    // ออโต้ขอเปิดโหมดเต็มจอบนอุปกรณ์มือถือเมื่อเปิดจากอีเมล
-    if (typeof FullScreenManager !== 'undefined') {
-        FullScreenManager.initAutoMobileFullScreen();
-    }
-
     const email = decodeURIComponent(params.email).trim().toLowerCase();
 
     const emailInput = document.getElementById('login-email');
@@ -8973,37 +8729,20 @@ function launchDirectWarp(email, role) {
         );
 }
 /**
- * 4. รวมศูนย์ระบบตรวจสอบสถานะระบบ & การบำรุงรักษา (UNIFIED SYSTEM HEARTBEAT ENGINE)
- * ประหยัดคำขอ Supabase 75%+ ไม่ดึงข้อมูลซ้ำซ้อน และพักการทำงานอัตโนมัติเมื่อแท็บถูกย่อหรือไม่ได้ใช้งาน
+ * 4. ฟังก์ชันควบคุมโหมดปิดปรับปรุง (Maintenance Mode) - แก้ไข Error ตรงนี้
  */
-let _lastKnownForceTrigger = null;
-let _lastHeartbeatTime = 0;
-let _isHeartbeatRunning = false;
-
-async function executeSystemHeartbeat(force = false) {
-    if (_isHeartbeatRunning) return;
-    // ป้องกันการยิง query เมื่อแท็บถูกย่อหรือไม่ได้อยู่เบื้องหน้า (Zero Waste when inactive)
-    if (!force && document.hidden) return;
-
-    const now = Date.now();
-    // Cooldown ขั้นต่ำ 45 วินาที สำหรับ Polling ปกติ ป้องกันการยิงถี่เกินไป
-    if (!force && (now - _lastHeartbeatTime) < 45000) return;
-
-    _isHeartbeatRunning = true;
-    _lastHeartbeatTime = now;
-
+async function enforceMaintenanceMode() {
     try {
         const sb = (typeof getSupabase === 'function' ? getSupabase() : null) || sqeClient;
         if (!sb) {
             const mtx = document.getElementById('maintenance-view');
-            if (mtx && !window.adminBypass) {
+            if (mtx) {
                 mtx.classList.add('hidden-view');
                 mtx.style.display = 'none';
             }
             return;
         }
 
-        // ดึงแถวเดียว ตรวจสอบทั้ง Maintenance, Force Update Trigger, และ Version ในครั้งเดียว
         const { data, error } = await sb
             .from('system_settings')
             .select('*')
@@ -9013,7 +8752,6 @@ async function executeSystemHeartbeat(force = false) {
         const mtxView = document.getElementById('maintenance-view');
         const dashView = document.getElementById('dashboard-view');
         const loginView = document.getElementById('login-view');
-        const mtxToggle = document.getElementById('admin-mtx-toggle');
 
         if (error || !data) {
             if (mtxView && !window.adminBypass) {
@@ -9023,33 +8761,9 @@ async function executeSystemHeartbeat(force = false) {
             return;
         }
 
-        const rawData = data.data || data;
-        const isMtx = !!(data.is_maintenance_active || rawData.is_maintenance_active);
-        const forceTrigger = data.force_update_trigger || rawData.force_update_trigger;
-        const appVer = data.app_version || rawData.app_version;
-        const isMaster = S && S.currentUser && (
-            (typeof window.isMasterOrAdminUser === 'function' && window.isMasterOrAdminUser(S.currentUser)) ||
-            S.currentUser.toLowerCase() === 'natthawut.chaising@carrier.com'
-        );
+        const isMtx = !!(data.is_maintenance_active || (data.data && data.data.is_maintenance_active));
+        const isMaster = S && S.currentUser && S.currentUser.toLowerCase() === 'natthawut.chaising@carrier.com';
 
-        if (mtxToggle) mtxToggle.checked = isMtx;
-
-        // 1. ตรวจสอบการบังคับรีโหลดฉุกเฉินจาก Admin (Force Update Trigger)
-        if (_lastKnownForceTrigger && forceTrigger && forceTrigger !== _lastKnownForceTrigger) {
-            if (typeof toast === 'function') toast("🛡️ Admin สั่งอัปเดตระบบด่วน...", "info");
-            setTimeout(() => {
-                window.location.reload(true);
-            }, 2000);
-        }
-        if (forceTrigger) _lastKnownForceTrigger = forceTrigger;
-
-        // 2. แสดงเลขเวอร์ชันปัจจุบันใน Sidebar
-        if (appVer) {
-            const verDisplay = document.querySelector('.brand-sub');
-            if (verDisplay) verDisplay.textContent = `V${appVer} | SQE SYSTEM`;
-        }
-
-        // 3. ควบคุมมุมมอง Maintenance Mode
         if (isMtx && !isMaster && !window.adminBypass) {
             if (mtxView) {
                 mtxView.classList.remove('hidden-view');
@@ -9075,28 +8789,13 @@ async function executeSystemHeartbeat(force = false) {
             }
         }
     } catch (err) {
-        console.log("System Heartbeat skip:", err?.message || err);
-    } finally {
-        _isHeartbeatRunning = false;
-    }
-}
-
-// ผูกฟังก์ชันเดิมเข้ากับเอนจินรวมศูนย์ เพื่อความเข้ากันได้ 100%
-async function enforceMaintenanceMode() {
-    return executeSystemHeartbeat();
-}
-
-async function watchSystemUpdate() {
-    return executeSystemHeartbeat();
-}
-
-// ตรวจสอบสถานะทันทีเมื่อผู้ใช้กลับมาเปิดแท็บนี้
-if (typeof document !== 'undefined' && document.addEventListener) {
-    document.addEventListener('visibilitychange', () => {
-        if (!document.hidden) {
-            executeSystemHeartbeat(true);
+        console.log("Maintenance check skip:", err);
+        const mtxView = document.getElementById('maintenance-view');
+        if (mtxView) {
+            mtxView.classList.add('hidden-view');
+            mtxView.style.display = 'none';
         }
-    });
+    }
 }
 
 
@@ -9207,10 +8906,8 @@ window.addEventListener('load', () => {
     if (session && typeof startNeuralBootSequence === 'function') {
         try {
             const userData = JSON.parse(session);
-            const targetEmail = (linkData && linkData.email) ? decodeURIComponent(linkData.email).trim() : userData.email;
-            const targetRole = (linkData && linkData.email) ? 'supervisor' : userData.role;
-            console.log("🔓 Session Initialized for:", targetEmail);
-            startNeuralBootSequence(targetEmail, targetRole);
+            console.log("🔓 Session Restored for:", userData.email);
+            startNeuralBootSequence(userData.email, userData.role);
             console.groupEnd();
             return; 
         } catch (e) { 
@@ -9219,15 +8916,20 @@ window.addEventListener('load', () => {
         }
     }
 
-    // 6. รันระบบเบื้องหลังรวมศูนย์ (Unified Background Services - Zero Waste)
-    if (typeof executeSystemHeartbeat === 'function') {
-        executeSystemHeartbeat(true);
-        setInterval(() => executeSystemHeartbeat(false), 60000); // เช็คสถานะรวมศูนย์ทุก 1 นาทีเฉพาะเมื่อเปิดแท็บ
+    // 6. รันระบบเบื้องหลัง (Background Services)
+    if (typeof watchSystemUpdate === 'function') {
+        watchSystemUpdate();
+        setInterval(watchSystemUpdate, 180000); // เช็คอัปเดตทุก 3 นาที
+    }
+    
+    if (typeof enforceMaintenanceMode === 'function') {
+        enforceMaintenanceMode();
+        setInterval(enforceMaintenanceMode, 30000); // เช็คโหมดซ่อมบำรุงทุก 30 วินาที
     }
 
     if (typeof updateUserPresence === 'function') {
         updateUserPresence();
-        setInterval(updateUserPresence, 300000); // แจ้งสถานะออนไลน์ทุก 5 นาทีเมื่อผู้ใช้ยังใช้งานอยู่
+        setInterval(updateUserPresence, 300000); // แจ้งสถานะออนไลน์ทุก 5 นาที
     }
 
     // 7. ลงทะเบียน PWA Service Worker (เพื่อการใช้งานออฟไลน์ + อัปเดตสดทันที)
@@ -9244,18 +8946,22 @@ window.addEventListener('load', () => {
 
     console.log("✅ Initialization Complete");
     console.groupEnd();
-
-    // 8. เตรียมความพร้อมระบบ Auto Fullscreen เมื่อเปิดจาก Email Deep Link บนมือถือ
-    if (typeof FullScreenManager !== 'undefined') {
-        FullScreenManager.initAutoMobileFullScreen();
-    }
-
     setTimeout(checkDeepLinkAndAutoLogin, 500); 
 });
 
 /* ============================================================
    SUPPORTING CORE FUNCTIONS
    ============================================================ */
+
+async function watchSystemUpdate() {
+    try {
+        const { data } = await sqeClient.from('system_settings').select('*').eq('id', 'global_config').single();
+        if (data) {
+            const verDisplay = document.querySelector('.brand-sub');
+            if(verDisplay) verDisplay.textContent = `V${data.app_version} | SQE SYSTEM`;
+        }
+    } catch (e) { console.log("Update check skip"); }
+}
 
 
 
@@ -10074,44 +9780,24 @@ document.addEventListener('click', (e) => {
     }
 });
 
-let _cachedStaffProfiles = null;
-let _lastStaffFetchTime = 0;
-let _staffFetchInFlight = null;
-
-// 1. ฟังก์ชันโหลดรายชื่อพนักงาน (ดึงจากตาราง users ใน SQE Database พร้อมแคชหน่วยความจำ 5 นาที)
-async function loadStaffList(force = false) {
+// 1. ฟังก์ชันโหลดรายชื่อพนักงาน (ดึงจากตาราง users ใน SQE Database)
+async function loadStaffList() {
     const selectEl = document.getElementById('staff-filter-select');
     if (!selectEl) return;
 
     try {
+        const sb = (typeof getSupabase === 'function' ? getSupabase() : null) || sqeClient;
         let staffList = null;
-        const now = Date.now();
-
-        if (!force && _cachedStaffProfiles && (now - _lastStaffFetchTime < 300000)) {
-            staffList = _cachedStaffProfiles;
-        } else {
-            if (_staffFetchInFlight) {
-                staffList = await _staffFetchInFlight;
-            } else {
-                _staffFetchInFlight = (async () => {
-                    const sb = (typeof getSupabase === 'function' ? getSupabase() : null) || sqeClient;
-                    if (!sb) return null;
-                    try {
-                        const { data, error } = await sb
-                            .from('profiles')
-                            .select('email, display_name, role')
-                            .order('email', { ascending: true });
-                        if (!error && data && data.length > 0) {
-                            _cachedStaffProfiles = data;
-                            _lastStaffFetchTime = Date.now();
-                            return data;
-                        }
-                    } catch (_) {}
-                    return null;
-                })();
-                staffList = await _staffFetchInFlight;
-                _staffFetchInFlight = null;
-            }
+        if (sb) {
+            try {
+                const { data, error } = await sb
+                    .from('profiles')
+                    .select('email, display_name, role')
+                    .order('email', { ascending: true });
+                if (!error && data && data.length > 0) {
+                    staffList = data;
+                }
+            } catch (_) {}
         }
 
         // ล้างตัวเลือกเก่า
@@ -10428,10 +10114,9 @@ function safeLocalStorageSet(key, value) {
 async function compressImageToDataUrl(fileOrBlob, maxDimension = 1200, quality = 0.78) {
     return new Promise((resolve) => {
         if (!fileOrBlob) { resolve(''); return; }
-        
-        const processImageSrc = (srcStr) => {
+        const reader = new FileReader();
+        reader.onload = (e) => {
             const img = new Image();
-            img.crossOrigin = 'anonymous';
             img.onload = () => {
                 let width = img.width;
                 let height = img.height;
@@ -10452,18 +10137,8 @@ async function compressImageToDataUrl(fileOrBlob, maxDimension = 1200, quality =
                 const compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
                 resolve(compressedDataUrl);
             };
-            img.onerror = () => resolve(srcStr || '');
-            img.src = srcStr;
-        };
-
-        if (typeof fileOrBlob === 'string') {
-            processImageSrc(fileOrBlob);
-            return;
-        }
-
-        const reader = new FileReader();
-        reader.onload = (e) => {
-            processImageSrc(e.target.result);
+            img.onerror = () => resolve(e.target.result || '');
+            img.src = e.target.result;
         };
         reader.onerror = () => resolve('');
         reader.readAsDataURL(fileOrBlob);
@@ -10471,17 +10146,7 @@ async function compressImageToDataUrl(fileOrBlob, maxDimension = 1200, quality =
 }
 window.compressImageToDataUrl = compressImageToDataUrl;
 
-let _loadRecordsInFlight = null;
-let _loadRecordsInFlightUser = null;
-let _lastRecordsFetchTime = 0;
-let _lastFetchedRecordsUser = null;
-window._recordsCacheDirty = false;
-
-window.invalidateRecordsCache = function() {
-    window._recordsCacheDirty = true;
-};
-
-async function loadRecords(force = false) {
+async function loadRecords() {
     const sb = getSupabase();
     if (!sb) return;
 
@@ -10508,162 +10173,132 @@ async function loadRecords(force = false) {
     }
 
     const targetEmail = S.viewingUser.toLowerCase().trim();
-
-    // ⚡ [0. High-Performance In-Memory Cache (0ms Instant Load)]
-    // หากข้อมูลยังสดใหม่ (ไม่เกิน 60 วินาที) และแคชไม่ถูกมาร์ก Dirty ให้คืนค่าทันที ไม่ต้องยิง Supabase
-    const now = Date.now();
-    if (!force && !window._recordsCacheDirty && _lastFetchedRecordsUser === targetEmail && S.records && S.records.length > 0 && (now - _lastRecordsFetchTime < 60000)) {
-        const countDisplay = document.getElementById('record-count');
-        if (countDisplay) countDisplay.textContent = `${S.records.length.toLocaleString()} รายการ`;
-        renderTable();
-        if (typeof refreshClaimDashboard === 'function') refreshClaimDashboard();
-        return S.records;
-    }
-
-    // 🔒 [In-Flight Request Deduplication]
-    // หากมีคำขอโหลดข้อมูลของ User คนนี้กำลังทำงานอยู่แล้ว ให้ใช้ Promise ตัวเดิม ไม่ยิงคำขอซ้ำ
-    if (!force && _loadRecordsInFlight && _loadRecordsInFlightUser === targetEmail) {
-        return _loadRecordsInFlight;
-    }
-
-    _loadRecordsInFlightUser = targetEmail;
-    _loadRecordsInFlight = (async () => {
-        let dbDisplayName = targetEmail;
-        for (const [fullName, email] of Object.entries(STAFF_EMAIL_MAP)) {
-            if (email.toLowerCase() === targetEmail) {
-                dbDisplayName = fullName;
-                break;
-            }
+    let dbDisplayName = targetEmail;
+    for (const [fullName, email] of Object.entries(STAFF_EMAIL_MAP)) {
+        if (email.toLowerCase() === targetEmail) {
+            dbDisplayName = fullName;
+            break;
         }
+    }
 
-        let fetchSuccess = false;
+    let fetchSuccess = false;
 
-        if (navigator.onLine) {
-            try {
-                const filterString = `inspector.eq."${dbDisplayName}",inspector.eq."${targetEmail}",inspector.ilike."%${dbDisplayName}%"`;
+    if (navigator.onLine) {
+        try {
+            const filterString = `inspector.eq."${dbDisplayName}",inspector.eq."${targetEmail}",inspector.ilike."%${dbDisplayName}%"`;
 
-                // 1. นับจำนวนทั้งหมดก่อน
-                const { count, error: countErr } = await sb
+            // 1. นับจำนวนทั้งหมดก่อน
+            const { count, error: countErr } = await sb
+                .from('records')
+                .select('*', { count: 'exact', head: true })
+                .or(filterString);
+
+            if (countErr) throw countErr;
+
+            const totalInDB = count || 0;
+            const BATCH_SIZE = 1000;
+            const promises = [];
+
+            /**
+             * 🎯 [2. ระบบ Parallel Fetching]
+             * แทนที่จะวนลูปทีละรอบแล้วรอ (await ใน loop) 
+             * เราจะสร้าง "รายการคำสั่งดึงข้อมูล" ไว้ล่วงหน้าแล้วยิงออกไปพร้อมกัน
+             */
+            for (let i = 0; i < totalInDB; i += BATCH_SIZE) {
+                const request = sb
                     .from('records')
-                    .select('*', { count: 'exact', head: true })
-                    .or(filterString);
-
-                if (countErr) throw countErr;
-
-                const totalInDB = count || 0;
-                const BATCH_SIZE = 1000;
-                const promises = [];
-
-                /**
-                 * 🎯 [2. ระบบ Parallel Fetching]
-                 * ดึงข้อมูลพร้อมกันเป็นแบทช์
-                 */
-                for (let i = 0; i < totalInDB; i += BATCH_SIZE) {
-                    const request = sb
-                        .from('records')
-                        .select('*')
-                        .or(filterString)
-                        .order('created_at', { ascending: false })
-                        .range(i, i + BATCH_SIZE - 1);
-                    
-                    promises.push(request);
-                    
-                    // ความปลอดภัย: ป้องกันการดึงมากเกินไปจนเบราว์เซอร์รับไม่ไหว (จำกัดที่ 10,000 รายการ)
-                    if (promises.length >= 10) break; 
-                }
-
-                // ยิงคำสั่งทั้งหมดออกไปพร้อมกัน
-                const results = await Promise.all(promises);
+                    .select('*')
+                    .or(filterString)
+                    .order('created_at', { ascending: false })
+                    .range(i, i + BATCH_SIZE - 1);
                 
-                let allFetchedRecords = [];
-                results.forEach(res => {
-                    if (res.data) allFetchedRecords = allFetchedRecords.concat(res.data);
-                });
-
-                // [3. บันทึกและอัปเดต UI]
-                S.records = allFetchedRecords.map(normalizeRecord);
-                fetchSuccess = true;
-                _lastRecordsFetchTime = Date.now();
-                _lastFetchedRecordsUser = targetEmail;
-                window._recordsCacheDirty = false;
-
-                const countDisplay = document.getElementById('record-count');
-                if (countDisplay) {
-                    countDisplay.textContent = `${S.records.length.toLocaleString()} รายการ`;
-                }
-
-                // Sync แคช
-                try {
-                    if (typeof SQEIndexedDBManager !== 'undefined') {
-                        SQEIndexedDBManager.saveTableCache(`claim_records_${targetEmail}`, S.records);
-                    }
-                    safeLocalStorageSet(`carrier_records_cache_${targetEmail}`, JSON.stringify(S.records.slice(0, 500)));
-                } catch(ce) {}
-
-                // วาดหน้าจอ
-                renderTable();
-                rebuildSmartMemory(S.records);
-                updateAIBrain(S.records);
-                if (typeof refreshClaimDashboard === 'function') refreshClaimDashboard();
-
-            } catch (e) {
-                if (typeof isQuotaExceededError === 'function' && isQuotaExceededError(e)) {
-                    window._supabaseQuotaExceeded = true;
-                    window._quotaBackoffUntil = Date.now() + 10 * 60 * 1000;
-                    console.warn('[loadRecords] Cloud quota reached. Seamlessly switching to local cached records.');
-                } else {
-                    console.error('[loadRecords Error]', e.message);
-                }
-                fetchSuccess = false;
+                promises.push(request);
+                
+                // ความปลอดภัย: ป้องกันการดึงมากเกินไปจนเบราว์เซอร์รับไม่ไหว (จำกัดที่ 10,000 รายการ)
+                if (promises.length >= 10) break; 
             }
-        }
 
-        /**
-         * 📶 [4. Fallback สำหรับโหมดออฟไลน์หรือเมื่อ Fetch พลาด]
-         */
-        if (!fetchSuccess) {
+            // ยิงคำสั่งทั้งหมดออกไปพร้อมกัน (เร็วกว่าเดิมหลายเท่า)
+            const results = await Promise.all(promises);
+            
+            let allFetchedRecords = [];
+            results.forEach(res => {
+                if (res.data) allFetchedRecords = allFetchedRecords.concat(res.data);
+            });
+
+            // [3. บันทึกและอัปเดต UI]
+            S.records = allFetchedRecords.map(normalizeRecord);
+            fetchSuccess = true;
+
+            const countDisplay = document.getElementById('record-count');
+            if (countDisplay) {
+                countDisplay.textContent = `${S.records.length.toLocaleString()} รายการ`;
+            }
+
+            // Sync แคช
             try {
-                let cachedList = [];
-                const cached = localStorage.getItem(`carrier_records_cache_${targetEmail}`);
-                if (cached) {
-                    try { cachedList = JSON.parse(cached).map(normalizeRecord); } catch(_) { cachedList = []; }
+                if (typeof SQEIndexedDBManager !== 'undefined') {
+                    SQEIndexedDBManager.saveTableCache(`claim_records_${targetEmail}`, S.records);
                 }
-                
-                // Merge with local Dexie pending claims if available
-                if (typeof localDB !== 'undefined' && localDB.pendingClaims) {
-                    try {
-                        const pendings = await localDB.pendingClaims.toArray();
-                        if (Array.isArray(pendings) && pendings.length > 0) {
-                            const existingIds = new Set(cachedList.map(r => r.id));
-                            pendings.forEach(p => {
-                                if (!existingIds.has(p.id)) {
-                                    cachedList.unshift(normalizeRecord(p));
-                                    existingIds.add(p.id);
-                                }
-                            });
-                        }
-                    } catch (_) {}
-                }
+                safeLocalStorageSet(`carrier_records_cache_${targetEmail}`, JSON.stringify(S.records.slice(0, 500)));
+            } catch(ce) {}
 
-                S.records = cachedList;
-                const countDisplay = document.getElementById('record-count');
-                if (countDisplay) countDisplay.textContent = `${S.records.length.toLocaleString()} รายการ`;
-                renderTable();
-                rebuildSmartMemory(S.records);
-                updateAIBrain(S.records);
-                if (typeof refreshClaimDashboard === 'function') refreshClaimDashboard();
-            } catch(lsErr) {
-                console.warn("Offline load failed", lsErr);
+            // วาดหน้าจอ
+            renderTable();
+            rebuildSmartMemory(S.records);
+            updateAIBrain(S.records);
+            if (typeof refreshClaimDashboard === 'function') refreshClaimDashboard();
+
+        } catch (e) {
+            if (typeof isQuotaExceededError === 'function' && isQuotaExceededError(e)) {
+                window._supabaseQuotaExceeded = true;
+                window._quotaBackoffUntil = Date.now() + 10 * 60 * 1000;
+                console.warn('[loadRecords] Cloud quota reached. Seamlessly switching to local cached records.');
+            } else {
+                console.error('[loadRecords Error]', e.message);
             }
+            // ถ้าเกิด Error ให้พยายามโหลดจาก Cache
+            fetchSuccess = false;
         }
-        return S.records;
-    })();
+    }
 
-    try {
-        return await _loadRecordsInFlight;
-    } finally {
-        _loadRecordsInFlight = null;
-        _loadRecordsInFlightUser = null;
+    /**
+     * 📶 [4. Fallback สำหรับโหมดออฟไลน์หรือเมื่อ Fetch พลาด]
+     */
+    if (!fetchSuccess) {
+        try {
+            let cachedList = [];
+            const cached = localStorage.getItem(`carrier_records_cache_${targetEmail}`);
+            if (cached) {
+                try { cachedList = JSON.parse(cached).map(normalizeRecord); } catch(_) { cachedList = []; }
+            }
+            
+            // Merge with local Dexie pending claims if available
+            if (typeof localDB !== 'undefined' && localDB.pendingClaims) {
+                try {
+                    const pendings = await localDB.pendingClaims.toArray();
+                    if (Array.isArray(pendings) && pendings.length > 0) {
+                        const existingIds = new Set(cachedList.map(r => r.id));
+                        pendings.forEach(p => {
+                            if (!existingIds.has(p.id)) {
+                                cachedList.unshift(normalizeRecord(p));
+                                existingIds.add(p.id);
+                            }
+                        });
+                    }
+                } catch (_) {}
+            }
+
+            S.records = cachedList;
+            const countDisplay = document.getElementById('record-count');
+            if (countDisplay) countDisplay.textContent = `${S.records.length.toLocaleString()} รายการ`;
+            renderTable();
+            rebuildSmartMemory(S.records);
+            updateAIBrain(S.records);
+            if (typeof refreshClaimDashboard === 'function') refreshClaimDashboard();
+        } catch(lsErr) {
+            console.warn("Offline load failed", lsErr);
+        }
     }
 }
 
@@ -10887,7 +10522,6 @@ async function deleteRecordFromCloud(id) {
     }
 
     S.records = S.records.filter(r => String(r.id) !== String(id));
-    if (typeof window.invalidateRecordsCache === 'function') window.invalidateRecordsCache();
     rebuildSmartMemory();
     updateAIBrain();
     return true;
@@ -11188,13 +10822,6 @@ function resetInputForm() {
     const text = $id('btn-commit-text'); if (text) text.textContent = 'Commit Data';
     
     S.editingId = null;
-    const remarkEl = $id('f-remark');
-    if (remarkEl) {
-        delete remarkEl.dataset.lastAutoTranslated;
-        delete remarkEl.dataset.lastDefect;
-    }
-    const remarkBadge = $id('remark-auto-badge');
-    if (remarkBadge) remarkBadge.classList.add('hidden');
     closeAllAC();
     if (document.activeElement) document.activeElement.blur();
     refreshNeonGlow();
@@ -11322,7 +10949,6 @@ async function submitEntry() {
         } else {
             S.records.unshift(rowData);
         }
-        if (typeof window.invalidateRecordsCache === 'function') window.invalidateRecordsCache();
 
         // Record Activity Log
         writeAuditLog(
@@ -11917,31 +11543,7 @@ function parseRecordDateComponents(dateStr) {
     }
     return null;
 }
-/**
- * 📅 สร้างรูปแบบวันที่หลากหลายเพื่อให้ค้นหาได้ง่าย (Fuzzy Date Variants)
- */
-function getRecordDateSearchStrings(r) {
-    const rawDate = r.date || r.created_at || '';
-    const d = new Date(rawDate);
-    if (isNaN(d.getTime())) return [String(rawDate).toLowerCase()];
 
-    const day = d.getDate();
-    const month = d.getMonth() + 1;
-    const yearAD = d.getFullYear();
-    const yearBE = yearAD + 543; // ปี พ.ศ.
-    const monthNames = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
-    const monthFull = ['january','february','march','april','may','june','july','august','september','october','november','december'];
-    const monthThai = ['ม.ค.','ก.พ.','มี.ค.','เม.ย.','พ.ค.','มิ.ย.','ก.ค.','ส.ค.','ก.ย.','ต.ค.','พ.ย.','ธ.ค.'];
-
-    return [
-        `${day}/${month}`, `${day}-${month}`, `${day}.${month}`, // 10/8, 10-8
-        `${day}/${month}/${yearAD}`, `${day}/${month}/${yearBE}`, // 10/8/2026, 10/8/2569
-        monthNames[month-1], monthFull[month-1], monthThai[month-1], // aug, august, ส.ค.
-        `${day} ${monthNames[month-1]}`, `${day} ${monthThai[month-1]}`, // 10 aug, 10 ส.ค.
-        String(yearAD), String(yearBE), String(yearAD).slice(-2), // 2026, 2569, 26
-        rawDate.toLowerCase()
-    ];
-}
 function getRecordDateVariants(record) {
     const rawDate = record.date || record.created_at || '';
     const comp = parseRecordDateComponents(rawDate);
@@ -12040,253 +11642,100 @@ function getRecordDateVariants(record) {
     return Array.from(variants).map(v => v.toLowerCase());
 }
 
-/**
- * ⚡ Ultra-Fast Search Index Builder (Cached Blob)
- * สร้าง Text Blob รวบรวมทุกฟิลด์ในตาราง พร้อมรูปแบบวันที่และคำพ้องทั้งหมด
- * มีระบบแคชในตัว (r._searchBlob) ทำให้ค้นหาข้อมูลหลายหมื่นรายการได้ใน 1-3 ms!
- */
-function getRecordSearchBlob(r) {
-    if (!r) return '';
-    // ถ้ามีแคชแล้ว และเวอร์ชันตรงกัน คืนค่าทันที (0ms Instant)
-    if (r._searchBlob && r._searchBlobVersion === 4) {
-        return r._searchBlob;
-    }
-
-    const rawDate = r.date || r.created_at || '';
-    const comp = parseRecordDateComponents(rawDate);
-    const dateTokens = [String(rawDate)];
-
-    if (comp) {
-        const y = comp.year;
-        const m = comp.month;
-        const d = comp.day;
-        const yBE = y > 2400 ? y : y + 543;
-        const yAD = y > 2400 ? y - 543 : y;
-        const shortYAD = String(yAD).slice(-2);
-        const shortYBE = String(yBE).slice(-2);
-        const dd = String(d).padStart(2, '0');
-        const mm = String(m).padStart(2, '0');
-
-        const thaiShortM = THAI_MONTHS_SHORT[m] || '';
-        const thaiCleanM = thaiShortM.replace(/\./g, '');
-        const thaiFullM  = THAI_MONTHS_FULL[m] || '';
-        const engShortM  = ENG_MONTHS_SHORT[m] || '';
-        const engFullM   = ENG_MONTHS_FULL[m] || '';
-
-        dateTokens.push(
-            `${yAD}-${mm}-${dd}`, `${yAD}/${mm}/${dd}`, `${yAD}${mm}${dd}`,
-            `${dd}/${mm}/${yAD}`, `${d}/${m}/${yAD}`, `${dd}-${mm}-${yAD}`, `${d}-${m}-${yAD}`, `${dd}.${mm}.${yAD}`,
-            `${dd}/${mm}/${shortYAD}`, `${d}/${m}/${shortYAD}`, `${dd}-${mm}-${shortYAD}`, `${d}-${m}-${shortYAD}`,
-            `${dd}/${mm}/${yBE}`, `${d}/${m}/${yBE}`, `${dd}-${mm}-${yBE}`, `${d}-${m}-${yBE}`, `${dd}.${mm}.${yBE}`,
-            `${dd}/${mm}/${shortYBE}`, `${d}/${m}/${shortYBE}`, `${dd}-${mm}-${shortYBE}`, `${d}-${m}-${shortYBE}`,
-            `${yBE}-${mm}-${dd}`, `${yBE}/${mm}/${dd}`,
-            `${d}/${m}`, `${dd}/${mm}`, `${d}-${m}`, `${dd}-${mm}`, `${d}.${m}`, `${dd}.${mm}`,
-            `${d} ${engShortM} ${yAD}`, `${dd} ${engShortM} ${yAD}`, `${d} ${engShortM} ${shortYAD}`, `${dd} ${engShortM} ${shortYAD}`,
-            `${d} ${engShortM}`, `${dd} ${engShortM}`, engShortM, `${d} ${engFullM}`, engFullM,
-            `${d} ${thaiShortM} ${yBE}`, `${dd} ${thaiShortM} ${yBE}`, `${d} ${thaiShortM} ${shortYBE}`, `${dd} ${thaiShortM} ${shortYBE}`,
-            `${d} ${thaiShortM} ${yAD}`, `${dd} ${thaiShortM} ${yAD}`, `${d} ${thaiShortM} ${shortYAD}`, `${dd} ${thaiShortM} ${shortYAD}`,
-            `${d} ${thaiShortM}`, `${dd} ${thaiShortM}`, thaiShortM,
-            `${d} ${thaiCleanM} ${yBE}`, `${dd} ${thaiCleanM} ${yBE}`, `${d} ${thaiCleanM} ${shortYBE}`, `${dd} ${thaiCleanM} ${shortYBE}`,
-            `${d} ${thaiCleanM}`, `${dd} ${thaiCleanM}`, thaiCleanM,
-            `${d} ${thaiFullM} ${yBE}`, `${dd} ${thaiFullM} ${yBE}`, `${d} ${thaiFullM}`, thaiFullM,
-            String(yAD), String(yBE), String(shortYAD), String(shortYBE)
-        );
-
-        // คำค้นหาวันที่แบบสัมพัทธ์ (Relative dates)
-        const now = new Date();
-        const recDate = new Date(yAD, m - 1, d);
-        if (now.getFullYear() === yAD && now.getMonth() === (m - 1) && now.getDate() === d) {
-            dateTokens.push('วันนี้', 'today');
-        }
-        const yesterday = new Date(now);
-        yesterday.setDate(now.getDate() - 1);
-        if (yesterday.getFullYear() === yAD && yesterday.getMonth() === (m - 1) && yesterday.getDate() === d) {
-            dateTokens.push('เมื่อวาน', 'เมื่อวานนี้', 'yesterday');
-        }
-        if (now.getFullYear() === yAD && now.getMonth() === (m - 1)) {
-            dateTokens.push('เดือนนี้', 'this month');
-        }
-        if (now.getFullYear() === yAD) {
-            dateTokens.push('ปีนี้', 'this year');
-        }
-    }
-
-    const cleanPartNo = (r.partNo || '').replace(/[-_.\s]/g, '');
-    const cleanRef = (r.ref || '').replace(/[-_.\s]/g, '');
-    const hasImage = !!(r.imageUrl || r.image_url);
-    const has8D = typeof get8DCaseForRecord === 'function' ? getRecord8DStatus(r) : null;
-
-    let shiftVariations = `${r.shift || ''} shift:${r.shift || ''}`;
-    const upperShift = String(r.shift || '').toUpperCase();
-    if (upperShift.includes('A')) shiftVariations += ' กะ a กะเอ กะเช้า';
-    if (upperShift.includes('B')) shiftVariations += ' กะ b กะบี กะดึก';
-    if (upperShift.includes('C')) shiftVariations += ' กะ c กะซี';
-
-    // แปลง inspector email เป็นชื่อเต็มถ้ามีใน STAFF_EMAIL_MAP
-    let inspectorNames = r.inspector || '';
-    if (r.inspector && typeof STAFF_EMAIL_MAP !== 'undefined') {
-        const lowerEmail = r.inspector.toLowerCase();
-        for (const [fullName, email] of Object.entries(STAFF_EMAIL_MAP)) {
-            if (email.toLowerCase() === lowerEmail) {
-                inspectorNames += ` ${fullName}`;
-                break;
-            }
-        }
-    }
-
-    const imageWords = hasImage ? 'image photo รูป มีรูป ภาพ มีภาพ has photo has image ภาพถ่าย' : 'no image no photo ไม่มีรูป ไม่มีภาพ';
-    const status8DWords = has8D 
-        ? `8d มี8d มี 8d has 8d 8d case ${has8D.status || ''} ${has8D.id || ''} ${has8D.title || ''} ${has8D.containment_action || ''}` 
-        : 'no8d ไม่มี8d ไม่มี 8d no 8d';
-
-    const blob = `
-        ${r.ref || ''} ${cleanRef} ref:${r.ref || ''}
-        ${r.partNo || ''} ${cleanPartNo} part:${r.partNo || ''} p:${cleanPartNo}
-        ${r.partName || ''}
-        ${r.supplier || ''} vendor:${r.supplier || ''} supplier:${r.supplier || ''}
-        ${r.defect || ''} defect:${r.defect || ''}
-        ${r.line || ''} line:${r.line || ''} l:${r.line || ''} สาย:${r.line || ''}
-        ${shiftVariations}
-        ${r.judgment || ''} status:${r.judgment || ''} is:${r.judgment || ''} judgment:${r.judgment || ''}
-        ${r.remark || ''} ${r.qty || 0} ${r.unit || 'PCS'}
-        ${inspectorNames}
-        ${imageWords}
-        ${status8DWords}
-        ${dateTokens.join(' ')}
-        ${r.sync_status || ''}
-    `.toLowerCase();
-
-    r._searchBlob = blob;
-    r._searchBlobVersion = 4;
-    return blob;
-}
-
-/**
- * 🧠 ULTRA-SMART SEARCH ENGINE (Token-based & Operator Aware)
- * ประมวลผลคำค้นหาแยกตาม "คำ" (Tokens) แบบ Multi-token AND Logic
- * ค้นหาได้ทุกอย่างในตาราง: วันที่ทุกฟอร์แมต, Ref, Part, Supplier, Defect, Line, Shift, Qty, Status, 8D, รูปภาพ, Inspector
- */
 function smartMatchRecord(r, query) {
     if (!query) return true;
-    const cleanQuery = query.trim().toLowerCase();
-    if (!cleanQuery) return true;
+    const cleanKwd = query.trim().toLowerCase();
+    if (!cleanKwd) return true;
 
-    // 1. แยกคำด้วยช่องว่าง (Tokens)
-    const tokens = cleanQuery.split(/\s+/).filter(Boolean);
-    if (tokens.length === 0) return true;
+    // 1. Qty Operator search: >10, <=5, =100
+    const qtyMatch = cleanKwd.match(/^([<>]=?|=)(\d+)$/);
+    if (qtyMatch) {
+        const op = qtyMatch[1];
+        const val = parseInt(qtyMatch[2], 10);
+        const rQty = parseInt(r.qty, 10) || 0;
+        if (op === '>') return rQty > val;
+        if (op === '<') return rQty < val;
+        if (op === '>=') return rQty >= val;
+        if (op === '<=') return rQty <= val;
+        if (op === '=') return rQty === val;
+    }
 
-    const searchableBlob = getRecordSearchBlob(r);
-    const rQty = parseInt(r.qty, 10) || 0;
+    // 2. Line prefix: line:lc3 or l:lc3
+    const lineMatch = cleanKwd.match(/^(line|l):([\w-]+)$/i);
+    if (lineMatch) {
+        const targetLine = lineMatch[2].toLowerCase();
+        return (r.line || '').toLowerCase().includes(targetLine);
+    }
 
-    // 2. ตรวจสอบ "ทุกคำ" ที่พิมพ์ (AND Logic)
+    // 3. Status/Judgment prefix: is:sf or status:vendor
+    const statusMatch = cleanKwd.match(/^(is|status):([\w\s]+)$/i);
+    if (statusMatch) {
+        const targetStatus = statusMatch[2].toLowerCase();
+        if (targetStatus === '8d') {
+            return !!get8DCaseForRecord(r);
+        }
+        return (r.judgment || '').toLowerCase().includes(targetStatus);
+    }
+
+    // 4. Multi-token general search
+    const dateVariants = getRecordDateVariants(r);
+    const has8D = get8DCaseForRecord(r);
+    const eightDId = has8D ? String(has8D.id).toLowerCase() : '';
+    const eightDStatus = has8D ? String(has8D.status || '').toLowerCase() : '';
+
+    const textFields = [
+        String(r.id || '').toLowerCase(),
+        String(r.ref || '').toLowerCase(),
+        String(r.shift || '').toLowerCase(),
+        String(r.line || '').toLowerCase(),
+        String(r.supplier || '').toLowerCase(),
+        String(r.partNo || '').toLowerCase(),
+        String(r.partName || r.category || '').toLowerCase(),
+        String(r.defect || '').toLowerCase(),
+        String(r.qty || '').toLowerCase(),
+        String(r.unit || '').toLowerCase(),
+        String(r.judgment || '').toLowerCase(),
+        String(r.problem || r.action || '').toLowerCase(),
+        String(r.remark || '').toLowerCase(),
+        String(r.inspector || '').toLowerCase(),
+        eightDId,
+        eightDStatus,
+        has8D ? '8d' : '',
+        has8D ? 'มี 8d' : 'ไม่มี 8d'
+    ];
+
+    const allSearchableBlob = textFields.join(' ') + ' ' + dateVariants.join(' ');
+
+    if (allSearchableBlob.includes(cleanKwd)) {
+        return true;
+    }
+
+    const tokens = cleanKwd.split(/\s+/).filter(Boolean);
     return tokens.every(token => {
-        // --- A. ระบบค้นหาด้วยตัวเลข / ปริมาณ (Quantity Operators: >10, <=5, =100, <2, >=1) ---
-        const opMatch = token.match(/^([<>]=?|=)(\d+)$/);
-        if (opMatch) {
-            const op = opMatch[1];
-            const val = parseInt(opMatch[2], 10);
-            if (op === '>') return rQty > val;
-            if (op === '<') return rQty < val;
-            if (op === '>=') return rQty >= val;
-            if (op === '<=') return rQty <= val;
-            if (op === '=') return rQty === val;
-        }
-
-        // --- B. ระบบค้นหาด้วยคำนำหน้าพิเศษ (Prefix Search: line:, status:, part:, ref:, defect:, 8d:) ---
-        if (token.includes(':')) {
-            const colonIdx = token.indexOf(':');
-            const prefix = token.slice(0, colonIdx);
-            const target = token.slice(colonIdx + 1).trim();
-            if (!target) return searchableBlob.includes(prefix);
-
-            if (prefix === 'line' || prefix === 'l') {
-                return (r.line || '').toLowerCase().includes(target);
-            }
-            if (prefix === 'shift') {
-                return (r.shift || '').toLowerCase().includes(target);
-            }
-            if (prefix === 'supplier' || prefix === 'vendor' || prefix === 'v') {
-                return (r.supplier || '').toLowerCase().includes(target);
-            }
-            if (prefix === 'part' || prefix === 'p') {
-                const cleanTarget = target.replace(/[-_.\s]/g, '');
-                const cleanPart = (r.partNo || '').toLowerCase().replace(/[-_.\s]/g, '');
-                return cleanPart.includes(cleanTarget) || (r.partName || '').toLowerCase().includes(target);
-            }
-            if (prefix === 'ref') {
-                const cleanTarget = target.replace(/[-_.\s]/g, '');
-                const cleanRef = (r.ref || '').toLowerCase().replace(/[-_.\s]/g, '');
-                return cleanRef.includes(cleanTarget);
-            }
-            if (prefix === 'defect' || prefix === 'd') {
-                return (r.defect || '').toLowerCase().includes(target);
-            }
-            if (prefix === 'status' || prefix === 's' || prefix === 'is' || prefix === 'judgment' || prefix === 'j') {
-                if (target === '8d') {
-                    const has8D = typeof get8DCaseForRecord === 'function' ? getRecord8DStatus(r) : null;
-                    return !!has8D;
-                }
-                if (target === 'no8d' || target === 'no-8d') {
-                    const has8D = typeof get8DCaseForRecord === 'function' ? getRecord8DStatus(r) : null;
-                    return !has8D;
-                }
-                return (r.judgment || '').toLowerCase().includes(target);
-            }
-            if (prefix === '8d') {
-                const has8D = typeof get8DCaseForRecord === 'function' ? getRecord8DStatus(r) : null;
-                if (target === 'no' || target === 'none' || target === 'ไม่มี') return !has8D;
-                if (!has8D) return false;
-                return (has8D.status || '').toLowerCase().includes(target) || (has8D.id || '').toLowerCase().includes(target);
-            }
-        }
-
-        // --- C. การค้นหาข้อความทั่วไป (General Text Search) ---
-        // 1) ตรงกับคำใน Blob โดยตรง
-        if (searchableBlob.includes(token)) return true;
-
-        // 2) แบบตัดจุดออก เช่น ส.ค. vs สค
-        const cleanNoDot = token.replace(/\./g, '');
-        if (cleanNoDot && searchableBlob.includes(cleanNoDot)) return true;
-
-        // 3) แบบตัดขีดและช่องว่างออก เช่น Part No หรือ Ref (11K-001 vs 11k001, REF-2026 vs ref2026)
-        const cleanAlphaNum = token.replace(/[-_.\s]/g, '');
-        if (cleanAlphaNum && searchableBlob.replace(/[-_.\s]/g, '').includes(cleanAlphaNum)) return true;
-
-        return false;
+        const cleanToken = token.replace(/[\.]/g, '');
+        return allSearchableBlob.includes(token) || allSearchableBlob.replace(/[\.]/g, '').includes(cleanToken);
     });
-}
-
-/**
- * 🛡️ Helper: ตรวจสอบสถานะ 8D แบบรวดเร็ว
- */
-function getRecord8DStatus(r) {
-    if (typeof get8DCaseForRecord !== 'function') return null;
-    return get8DCaseForRecord(r);
 }
 
 function getFilteredRecords() {
     let filtered = S.records || [];
-    const hasSearchKeyword = !!(S.searchKeyword && S.searchKeyword.trim());
     
     // 1. กรองตามวันที่ (อ่านจาก Header)
-    // หากผู้ใช้กำลังพิมพ์ค้นหา ให้ค้นหาได้จากทุกช่วงเวลาอย่างอิสระ
     const startDate = document.getElementById('cd-start-date')?.value;
     const endDate = document.getElementById('cd-end-date')?.value;
-    if (!hasSearchKeyword) {
-        if (startDate && endDate) {
-            const minD = startDate <= endDate ? startDate : endDate;
-            const maxD = startDate <= endDate ? endDate : startDate;
-            filtered = filtered.filter(r => r.date && r.date >= minD && r.date <= maxD);
-        } else if (startDate) {
-            filtered = filtered.filter(r => r.date && r.date >= startDate);
-        } else if (endDate) {
-            filtered = filtered.filter(r => r.date && r.date <= endDate);
-        }
+    if (startDate && endDate) {
+        const minD = startDate <= endDate ? startDate : endDate;
+        const maxD = startDate <= endDate ? endDate : startDate;
+        filtered = filtered.filter(r => r.date && r.date >= minD && r.date <= maxD);
+    } else if (startDate) {
+        filtered = filtered.filter(r => r.date && r.date >= startDate);
+    } else if (endDate) {
+        filtered = filtered.filter(r => r.date && r.date <= endDate);
     }
 
     // 2. กรองตาม Vendor (อ่านจาก Header)
     const vendorFilter = document.getElementById('claim-vendor-filter')?.value || 'ALL';
-    if (!hasSearchKeyword && vendorFilter && vendorFilter !== 'ALL') {
+    if (vendorFilter && vendorFilter !== 'ALL') {
         const targetV = vendorFilter.trim().toUpperCase();
         filtered = filtered.filter(r => {
             const supp = (r.supplier || '').trim().toUpperCase();
@@ -12299,12 +11748,12 @@ function getFilteredRecords() {
         filtered = filtered.filter(r => !!get8DCaseForRecord(r));
     } else if (S.activeFilter === '8D_NO') {
         filtered = filtered.filter(r => !get8DCaseForRecord(r));
-    } else if (S.activeFilter && S.activeFilter !== 'ALL') {
+    } else if (S.activeFilter !== 'ALL') {
         filtered = filtered.filter(r => r.judgment === S.activeFilter);
     }
     
-    // 4. กรองตาม Keyword ค้นหา (เร็วและครบถ้วน 100%)
-    if (hasSearchKeyword) {
+    // 4. กรองตาม Keyword ค้นหา
+    if (S.searchKeyword) {
         filtered = filtered.filter(r => smartMatchRecord(r, S.searchKeyword));
     }
 
@@ -12322,9 +11771,6 @@ function filterTable(filter, btnEl) {
 
 let searchTimer = null;
 
-/**
- * ⚡ Ultra-Fast Search Trigger (0ms Instant Table Filter)
- */
 function debounceSearch() {
     const searchInput = $id('filter-search');
     const kw = searchInput ? searchInput.value.trim() : '';
@@ -12335,16 +11781,16 @@ function debounceSearch() {
         clearBtn.classList.toggle('hidden', !kw);
     }
 
-    // 🚀 วาดผลลัพธ์ลงตารางทันที (0ms Instant In-Memory Filter) ไม่ต้องรอเน็ตเวิร์ก
-    renderTable();
-
-    // ประมวลผล Smart Memory ในพื้นหลังเมื่อผู้ใช้หยุดพิมพ์ (ไม่บล็อก UI)
     clearTimeout(searchTimer);
+
+    if (!kw) {
+        loadRecords();
+        return;
+    }
+
     searchTimer = setTimeout(() => {
-        const filtered = getFilteredRecords();
-        if (typeof rebuildSmartMemory === 'function') rebuildSmartMemory(filtered);
-        if (typeof updateAIBrain === 'function') updateAIBrain(filtered);
-    }, 250);
+        executeGlobalSearch(kw);
+    }, 200);
 }
 
 function clearFilterSearch() {
@@ -12353,75 +11799,54 @@ function clearFilterSearch() {
         searchInput.value = '';
         searchInput.focus();
     }
-    S.searchKeyword = '';
-    const clearBtn = $id('clear-search-btn');
-    if (clearBtn) {
-        clearBtn.classList.add('hidden');
-    }
-    renderTable();
-    const filtered = getFilteredRecords();
-    if (typeof rebuildSmartMemory === 'function') rebuildSmartMemory(filtered);
-    if (typeof updateAIBrain === 'function') updateAIBrain(filtered);
-}
-
-function handleFilterSearchKeydown(e) {
-    if (e.key === 'Escape') {
-        e.preventDefault();
-        const searchInput = $id('filter-search');
-        if (searchInput && searchInput.value) {
-            clearFilterSearch();
-        } else if (searchInput) {
-            searchInput.blur();
-        }
-    } else if (e.key === 'Enter') {
-        e.preventDefault();
-        const searchInput = $id('filter-search');
-        if (searchInput) searchInput.blur();
-    }
+    debounceSearch();
 }
 
 async function executeGlobalSearch(keyword) {
-    S.searchKeyword = keyword ? keyword.trim() : '';
-    const searchInput = $id('filter-search');
-    if (searchInput && searchInput.value !== S.searchKeyword) {
-        searchInput.value = S.searchKeyword;
+    const sb = getSupabase();
+    const cleanKwd = keyword ? keyword.trim() : '';
+    S.searchKeyword = cleanKwd;
+
+    try {
+        const targetEmail = S.userRole === 'supervisor' ? S.viewingUser : S.currentUser;
+        
+        // แปลง Email เป็นชื่อเต็ม (เพื่อให้ Query แม่นยำ)
+        let dbDisplayName = targetEmail;
+        for (const [fullName, email] of Object.entries(STAFF_EMAIL_MAP)) {
+            if (email.toLowerCase() === targetEmail.toLowerCase()) {
+                dbDisplayName = fullName;
+                break;
+            }
+        }
+
+        // 🎯 เพิ่ม .limit(10000) และ { count: 'exact' } ตรงนี้ด้วย!
+        const { data, count, error } = await sb.from('records')
+            .select('*', { count: 'exact' })
+            .eq('inspector', dbDisplayName)
+            .order('created_at', { ascending: false })
+            .limit(10000); // <--- ปลดล็อคตรงนี้
+
+        if (!error && data) {
+            S.records = data.map(normalizeRecord);
+            
+            // ✅ อัปเดตตัวเลข Badge ให้เป็นค่า count จริงจาก DB
+            const countDisplay = document.getElementById('record-count');
+            if (countDisplay) {
+                countDisplay.textContent = `${(count || S.records.length).toLocaleString()} รายการ`;
+            }
+        }
+
+        renderTable(); 
+        rebuildSmartMemory(S.records);
+        updateAIBrain(S.records);
+
+    } catch (err) {
+        console.error('Search Error:', err);
     }
-    const clearBtn = $id('clear-search-btn');
-    if (clearBtn) {
-        clearBtn.classList.toggle('hidden', !S.searchKeyword);
-    }
-    renderTable();
 }
 
 function searchTable() {
     debounceSearch();
-}
-
-// Expose immediately to global window scope to avoid any ReferenceError
-if (typeof window !== 'undefined') {
-    window.handleFilterSearchKeydown = handleFilterSearchKeydown;
-    window.debounceSearch = debounceSearch;
-    window.clearFilterSearch = clearFilterSearch;
-    window.executeGlobalSearch = executeGlobalSearch;
-    window.searchTable = searchTable;
-    window.smartMatchRecord = smartMatchRecord;
-    window.getRecordSearchBlob = getRecordSearchBlob;
-}
-
-if (typeof document !== 'undefined') {
-    const bindFilterSearchListeners = () => {
-        const input = document.getElementById('filter-search');
-        if (input && !input._hasSearchKeydownBound) {
-            input._hasSearchKeydownBound = true;
-            input.addEventListener('keydown', handleFilterSearchKeydown);
-            input.addEventListener('input', debounceSearch);
-        }
-    };
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', bindFilterSearchListeners);
-    } else {
-        bindFilterSearchListeners();
-    }
 }
 
 function buildRow(r, i) {
@@ -12567,24 +11992,17 @@ function renderTable() {
         const filtered = getFilteredRecords(); 
         const total = filtered.length;
         
-        // 1. อัปเดต Badge ตัวเลขให้ตรงความจริง (แสดงจำนวนที่พบ / จำนวนทั้งหมด เมื่อค้นหา)
+        // 1. อัปเดต Badge ตัวเลขให้ตรงความจริง
         const countDisplay = document.getElementById('record-count');
         if (countDisplay) {
-            if (S.searchKeyword && S.records && S.records.length > 0) {
-                countDisplay.textContent = `${total.toLocaleString()} / ${S.records.length.toLocaleString()} รายการ`;
-            } else {
-                countDisplay.textContent = `${total.toLocaleString()} รายการ`;
-            }
+            countDisplay.textContent = `${total.toLocaleString()} รายการ`;
         }
         
-        // 2. ถ้าไม่มีข้อมูลเลย ให้แสดง Empty State พร้อมปุ่มล้างการค้นหาถ้ากำลังค้นหาอยู่
+        // 2. ถ้าไม่มีข้อมูลเลย ให้แสดง Empty State
         if (total === 0) {
             container.innerHTML = `
-                <div class="flex flex-col items-center justify-center h-full py-16 text-slate-400 text-center px-4">
-                    <svg class="w-10 h-10 mb-2.5 opacity-35 text-slate-400 mx-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
-                    <p class="text-[12px] font-bold text-slate-600 dark:text-slate-300 mb-1">${S.searchKeyword ? `ไม่พบข้อมูลที่ตรงกับ "${escapeHtml(S.searchKeyword)}"` : 'No Data Available'}</p>
-                    <p class="text-[10px] text-slate-400 max-w-sm mb-2">${S.searchKeyword ? 'ลองค้นหาด้วยคำอื่น เช่น วันที่ (10/8, 10 ส.ค.), Ref, Part No, Supplier หรือสถานะ' : ''}</p>
-                    ${S.searchKeyword ? `<button type="button" onclick="clearFilterSearch()" class="mt-1 inline-flex items-center gap-1 px-3 py-1 bg-blue-50 hover:bg-blue-100 text-blue-600 rounded-lg text-[10px] font-bold transition-all border border-blue-200 cursor-pointer shadow-2xs active:scale-95"><span>✕ ล้างคำค้นหา</span></button>` : ''}
+                <div class="flex flex-col items-center justify-center h-full py-20 text-slate-400">
+                    <p class="text-[11px] font-black uppercase tracking-widest">No Data Available</p>
                 </div>`;
             _mainTableScroller = null;
             return;
@@ -12859,53 +12277,7 @@ function switchPage(name, el) {
         WapAdminSystem.closeMasterModal();
     }
     if (typeof clearTableSelection === 'function') clearTableSelection();
-
-    // 1. Reset Filters ในทั้ง 2 หน้าเสมอ (Part Line Claim & Line Support Logs)
-    if (typeof S !== 'undefined') {
-        S.activeFilter = 'ALL';
-        S.searchKeyword = '';
-    }
-    const filterSearchEl = document.getElementById('filter-search');
-    if (filterSearchEl) filterSearchEl.value = '';
-    const clearSearchBtn = document.getElementById('clear-search-btn');
-    if (clearSearchBtn) clearSearchBtn.classList.add('hidden');
-    document.querySelectorAll('#table-panel .filter-pills-group .f-btn, #entry-terminal-content .f-btn').forEach(btn => {
-        if (btn.getAttribute('data-filter') === 'ALL') {
-            btn.classList.add('active');
-        } else {
-            btn.classList.remove('active');
-        }
-    });
-
-    if (typeof WapSupportLogs !== 'undefined' && typeof WapSupportLogs.resetFilter === 'function') {
-        WapSupportLogs.resetFilter();
-    } else {
-        const supportSearchInput = document.getElementById('searchInput');
-        if (supportSearchInput) supportSearchInput.value = '';
-        const clearSupportSearchBtn = document.getElementById('clearSupportSearchBtn');
-        if (clearSupportSearchBtn) clearSupportSearchBtn.classList.add('hidden');
-        document.querySelectorAll('#filterGroup .f-btn').forEach(btn => {
-            if (btn.getAttribute('data-filter') === 'ALL') {
-                btn.classList.add('active');
-            } else {
-                btn.classList.remove('active');
-            }
-        });
-    }
-
     if (typeof clearAllPageFilters === 'function') clearAllPageFilters(true);
-
-    // 2. ปิดฟอร์มและรีเซ็ตฟอร์มกรอก Part Line Claim เสมอเมื่อเปลี่ยนหน้า
-    const formPanelEl = document.getElementById('form-panel');
-    if (formPanelEl) {
-        formPanelEl.classList.add('hidden');
-        formPanelEl.style.opacity = '0';
-        formPanelEl.style.width = '0px';
-    }
-    isFormHidden = true;
-    if (typeof resetInputForm === 'function') {
-        resetInputForm();
-    }
 
     const pageNameUpper = name.toUpperCase();
     const titleEl = document.getElementById('header-title');
@@ -13060,7 +12432,6 @@ function switchPage(name, el) {
         'EXEC DASHBOARD': 'exec-dashboard-content',
         'ATTENDANCE LOGS': 'attendance-logs',
         'LINE SUPPORT LOGS': 'line-support-logs-content',
-        'CALIBRATION': 'calibration-content',
         '5S EXCELLENCE': 'five-s-content',
         'SKILL MATRIX': 'skill-matrix-content',
         'SPECIAL JOBS': 'special-jobs-content',
@@ -13071,15 +12442,12 @@ function switchPage(name, el) {
         'RUNNING NUMBER': 'rn-management-content'
     };
 
-    const rnHeader = $id('rn-header-tools');
-    if (rnHeader) {
-        if (pageNameUpper === 'RUNNING NUMBER') {
-            rnHeader.classList.remove('hidden');
-            rnHeader.classList.add('flex');
-        } else {
-            rnHeader.classList.add('hidden');
-            rnHeader.classList.remove('flex');
-        }
+    if (pageNameUpper === 'RUNNING NUMBER') {
+        $id('rn-header-tools').classList.remove('hidden');
+        $id('rn-header-tools').classList.add('flex');
+    } else {
+        $id('rn-header-tools').classList.add('hidden');
+        $id('rn-header-tools').classList.remove('flex');
     }
 
     const targetId = targetIdMap[pageNameUpper];
@@ -13094,7 +12462,6 @@ function switchPage(name, el) {
             case 'EXEC DASHBOARD': initExecDashboard(); break;
             case 'ATTENDANCE LOGS': initAttDashboard(); break;
             case 'LINE SUPPORT LOGS': WapSupportLogs.init(targetUser); break;
-            case 'CALIBRATION': if (typeof WapCalibrationSystem !== 'undefined') WapCalibrationSystem.init(); break;
             case '5S EXCELLENCE': Wap5SExcellence.init(); break;
             case 'SKILL MATRIX': WapSkillMatrix.init(); break;
             case 'SPECIAL JOBS': WapSpecialJobs.init(); break;
@@ -13175,65 +12542,37 @@ function applyLanguage(lang) {
     const banner = document.getElementById('banner-text');
     if (banner) {
         banner.textContent = (lang === 'th') 
-            ? "ประกาศ: ระบบอัปเดตเวอร์ชั่น 5.6.0 พร้อมใช้งานแบบออฟไลน์แล้ว" 
-            : "ANNOUNCEMENT: SYSTEM V5.6.0 IS NOW READY FOR OFFLINE USE";
+            ? "ประกาศ: ระบบอัปเดตเวอร์ชั่น 1.0 พร้อมใช้งานแบบออฟไลน์แล้ว" 
+            : "ANNOUNCEMENT: SYSTEM V1.0 IS NOW READY FOR OFFLINE USE";
     }
 }
 
-let _lastWAPFetchTime = 0;
-let _lastWAPFetchUser = null;
-let _wapFetchInFlight = null;
-window._wapCacheDirty = false;
-
-window.invalidateWAPCache = function() {
-    window._wapCacheDirty = true;
-};
-
-async function fetchWAPData(force = false) {
+async function fetchWAPData() {
     if (!navigator.onLine) return false;
     const targetUser = S.userRole === 'supervisor' ? S.viewingUser : S.currentUser;
     if (!targetUser) return false;
 
-    const now = Date.now();
-    // คืนค่าทันทีหากข้อมูลดึงมาไม่เกิน 45 วินาที
-    if (!force && !window._wapCacheDirty && _lastWAPFetchUser === targetUser && (now - _lastWAPFetchTime < 45000)) {
+    try {
+        const [resAct, resS5, resAtt, resSJ, resSkills] = await Promise.all([
+            wapClient.from('support_records').select('*').eq('user_id', targetUser).order('event_date', { ascending: false }),
+            wapClient.from('s5_records').select('*').eq('user_id', targetUser).order('month', { ascending: false }),
+            wapClient.from('daily_reports').select('*').eq('user_id', targetUser).order('date', { ascending: false }),
+            wapClient.from('special_jobs').select('*').eq('user_id', targetUser).order('date', { ascending: false }),
+            wapClient.from('skill_matrix').select('*').eq('user_id', targetUser).order('skill_value', { ascending: false })
+        ]);
+
+        // อัปเดตข้อมูลลง State
+        S.wapData.achievements = resAct.data || []; 
+        S.wapData.score5s = resS5.data || [];
+        S.wapData.specialJobs = resSJ.data || [];
+        S.attLeaveRecords = resAtt.data || [];
+        S.wapData.skills = resSkills.data || [];
+        
         return true;
+    } catch (e) {
+        console.error("WAP Global Fetch Error:", e);
+        return false;
     }
-
-    if (!force && _wapFetchInFlight && _lastWAPFetchUser === targetUser) {
-        return _wapFetchInFlight;
-    }
-
-    _lastWAPFetchUser = targetUser;
-    _wapFetchInFlight = (async () => {
-        try {
-            const [resAct, resS5, resAtt, resSJ, resSkills] = await Promise.all([
-                wapClient.from('support_records').select('*').eq('user_id', targetUser).order('event_date', { ascending: false }),
-                wapClient.from('s5_records').select('*').eq('user_id', targetUser).order('month', { ascending: false }),
-                wapClient.from('daily_reports').select('*').eq('user_id', targetUser).order('date', { ascending: false }),
-                wapClient.from('special_jobs').select('*').eq('user_id', targetUser).order('date', { ascending: false }),
-                wapClient.from('skill_matrix').select('*').eq('user_id', targetUser).order('skill_value', { ascending: false })
-            ]);
-
-            // อัปเดตข้อมูลลง State
-            S.wapData.achievements = resAct.data || []; 
-            S.wapData.score5s = resS5.data || [];
-            S.wapData.specialJobs = resSJ.data || [];
-            S.attLeaveRecords = resAtt.data || [];
-            S.wapData.skills = resSkills.data || [];
-            
-            _lastWAPFetchTime = Date.now();
-            window._wapCacheDirty = false;
-            return true;
-        } catch (e) {
-            console.error("WAP Global Fetch Error:", e);
-            return false;
-        } finally {
-            _wapFetchInFlight = null;
-        }
-    })();
-
-    return _wapFetchInFlight;
 }
 
 // ฟังก์ชันช่วยหาค่าวันที่จากชื่อคอลัมน์ที่อาจเป็นไปได้
@@ -13470,172 +12809,83 @@ function autoFillFromPack(pack) {
     refreshNeonGlow();
 }
 
-function translateDefectText(defRaw) {
-    if (!defRaw) return '';
-    const rawTrimmed = String(defRaw).trim();
-    if (!rawTrimmed) return '';
-    const lower = rawTrimmed.toLowerCase();
-
-    // 1. ลองค้นหาจาก AI Brain (Learned defectToRemarkMap) ก่อน
-    if (typeof aiBrain === 'object' && aiBrain && aiBrain.defectToRemarkMap && aiBrain.defectToRemarkMap[lower]) {
-        return aiBrain.defectToRemarkMap[lower];
-    }
-
-    // 2. ดึงรายการ defectDict โดยเรียงลำดับตามความยาวคำจากมากไปน้อย (Longest-match first)
-    const entries = (typeof defectDict === 'object' && defectDict) ? Object.entries(defectDict) : [];
-    entries.sort((a, b) => b[0].length - a[0].length);
-
-    // ตรวจสอบ Exact Match ตรงตัว
-    for (const [key, text] of entries) {
-        if (lower === key.toLowerCase()) {
-            return text;
-        }
-    }
-
-    // รองรับกรณีระบุหลายอาการพร้อมกัน เช่น "crack and dent", "เสี้ยน + รอยขีดข่วน", "burr, scratch"
-    const separatorRegex = /\s*(?:and|\+|&|และ|กับ|,|\/)\s*/i;
-    if (separatorRegex.test(lower)) {
-        const parts = lower.split(separatorRegex).map(p => p.trim()).filter(Boolean);
-        const translatedParts = [];
-        const seenTexts = new Set();
-
-        for (const p of parts) {
-            let matchedText = null;
-            for (const [key, text] of entries) {
-                if (p === key.toLowerCase() || p.includes(key.toLowerCase())) {
-                    matchedText = text;
-                    break;
-                }
-            }
-            if (matchedText && !seenTexts.has(matchedText)) {
-                seenTexts.add(matchedText);
-                translatedParts.push(matchedText);
-            } else if (!matchedText && p) {
-                translatedParts.push(`พบปัญหา: ${p}`);
-            }
-        }
-
-        if (translatedParts.length > 1) {
-            return translatedParts.join('\n');
-        } else if (translatedParts.length === 1) {
-            return translatedParts[0];
-        }
-    }
-
-    // ตรวจสอบ Substring Match ในข้อความที่พิมพ์
-    for (const [key, text] of entries) {
-        if (lower.includes(key.toLowerCase())) {
-            return text;
-        }
-    }
-
-    // กรณีไม่มีในพจนานุกรม แปลงเป็นข้อความทางการ QC
-    return `พบปัญหาอาการผิดปกติ: ${rawTrimmed} (ตรวจสอบพบในกระบวนการผลิต)`;
-}
-
-function translateDefectToRemark(force = false) {
+function translateDefectToRemark() {
     const defectIn = $id('f-defect');
     const remarkIn = $id('f-remark');
     const partIn = $id('f-part');
     const jdgSelect = $id('judgmentSelect');
-    const badge = $id('remark-auto-badge');
     
-    if (!defectIn || !remarkIn) return;
+    if (!defectIn || !remarkIn || !partIn || !jdgSelect) return;
 
-    const rawDefVal = defectIn.value.trim();
-    const defVal = rawDefVal.toLowerCase();
-    const partVal = partIn ? partIn.value.trim() : '';
+    const defVal = defectIn.value.trim().toLowerCase();
+    const partVal = partIn.value.trim();
 
-    if (rawDefVal === '') {
-        if (badge) badge.classList.add('hidden');
-        return;
-    }
+    // 1. ถ้าไม่มีข้อมูลอาการเสีย ให้หยุดทำงาน
+    if (defVal === '') return;
 
-    // แปลงปัญหาเป็นข้อความหมายเหตุอัตโนมัติทันที
-    const translated = translateDefectText(rawDefVal);
-    if (translated) {
-        const currentRemark = remarkIn.value;
-        const currentLines = currentRemark.split('\n');
-        
-        // แยกบรรทัด Preset (ที่ขึ้นต้นด้วย '•') ออกมา
-        const presetLines = currentLines.filter(line => line.trim().startsWith('•'));
-        const nonPresetLines = currentLines.filter(line => !line.trim().startsWith('•') && line.trim() !== '');
-
-        const lastAuto = remarkIn.dataset.lastAutoTranslated || '';
-        const isRemarkEmpty = currentRemark.trim() === '';
-        const hasOnlyAutoText = (lastAuto && nonPresetLines.join('\n').trim() === lastAuto.trim()) || nonPresetLines.length === 0;
-
-        // อัปเดตทันทีถ้า: กดปุ่มบังคับแปล (force), ช่องยังว่าง, หรือช่องมีเฉพาะข้อความที่แปลอัตโนมัติรอบก่อน/ปุ่มพรีเซ็ต
-        if (force || isRemarkEmpty || hasOnlyAutoText) {
-            let newRemark = translated;
-            if (presetLines.length > 0) {
-                newRemark = translated + '\n' + presetLines.join('\n');
-            }
-            remarkIn.value = newRemark;
-            remarkIn.dataset.lastAutoTranslated = translated;
-            remarkIn.dataset.lastDefect = rawDefVal;
-
-            // แสดง Badge แจ้งเตือนการแปลอัตโนมัติ
-            if (badge) {
-                badge.classList.remove('hidden');
-                clearTimeout(window._remarkBadgeTimer);
-                window._remarkBadgeTimer = setTimeout(() => {
-                    if (badge) badge.classList.add('hidden');
-                }, 3000);
-            }
-
-            // Visual Feedback: ไฮไลท์สีเขียวละมุน
-            remarkIn.style.transition = 'background-color 0.3s ease, border-color 0.3s ease';
-            remarkIn.style.backgroundColor = 'rgba(16, 185, 129, 0.12)';
-            remarkIn.style.borderColor = 'rgba(16, 185, 129, 0.5)';
-            clearTimeout(window._remarkGlowTimer);
-            window._remarkGlowTimer = setTimeout(() => {
-                if (remarkIn) {
-                    remarkIn.style.backgroundColor = '';
-                    remarkIn.style.borderColor = '';
-                }
-            }, 800);
-
-            if (force && typeof toast === 'function') {
-                const shortPreview = translated.split('\n')[0];
-                toast(`⚡ แปลหมายเหตุเรียบร้อย: ${shortPreview.substring(0, 40)}${shortPreview.length > 40 ? '...' : ''}`, 'success');
+    // --- ส่วนที่ 1: แปลอาการเสียเป็นคำอธิบาย (Logic เดิมที่ฉลาดขึ้น) ---
+    let translated = null;
+    
+    // ลองหาจากฐานประวัติ AI Brain ก่อน
+    if (aiBrain.defectToRemarkMap && aiBrain.defectToRemarkMap[defVal]) {
+        translated = aiBrain.defectToRemarkMap[defVal];
+    } else {
+        // ถ้าไม่เจอ ให้หาจากพจนานุกรมคำหลัก (Keyword)
+        const dEntries = (typeof defectDict !== 'undefined' && defectDict) ? Object.entries(defectDict) : [];
+        for (const [key, t] of dEntries) {
+            if (defVal.includes(key)) {
+                translated = t;
+                break;
             }
         }
     }
 
-    // --- ส่วนที่ 2: AI Smart Judgment (แนะนำผลตัดสินจากประวัติ) ---
-    if (partVal !== '' && jdgSelect) {
-        const historyMatches = (Array.isArray(S.records) ? S.records : []).filter(r => 
+    // เติมคำอธิบายลงช่อง Remark อัตโนมัติ (เฉพาะกรณีที่ช่องยังว่างอยู่)
+    if (translated && !remarkIn.value.trim()) {
+        remarkIn.value = translated;
+        // กิมมิก: วาบแสงสีเขียวที่ช่อง Remark เพื่อบอกว่าระบบเติมให้
+        remarkIn.style.backgroundColor = 'rgba(16, 185, 129, 0.15)';
+        setTimeout(() => { remarkIn.style.backgroundColor = ''; }, 800);
+    }
+
+    // --- ส่วนที่ 2: [NEW] AI Smart Judgment (เดาใจจากประวัติ) ---
+    if (partVal !== '') {
+        // ค้นหาในประวัติ (S.records) ว่าพาร์ทนี้ อาการเสียนี้ ปกติเราตัดสินใจเป็นอะไร
+        const historyMatches = S.records.filter(r => 
             r.partNo === partVal && 
             (r.defect || "").toLowerCase().includes(defVal)
         );
 
-        if (historyMatches.length > 0 && !jdgSelect.value) {
+        if (historyMatches.length > 0) {
+            // นับความถี่ของ Judgment ที่เคยเลือก
             const counts = {};
             historyMatches.forEach(r => {
                 const j = r.judgment;
-                if (j) counts[j] = (counts[j] || 0) + 1;
+                counts[j] = (counts[j] || 0) + 1;
             });
 
-            const keys = Object.keys(counts);
-            if (keys.length > 0) {
-                const suggestedJdg = keys.reduce((a, b) => counts[a] > counts[b] ? a : b);
-                if (suggestedJdg) {
-                    jdgSelect.value = suggestedJdg;
-                    if (typeof handleJudgment === 'function') handleJudgment(suggestedJdg);
-                    if (typeof gsap === 'object' && gsap.fromTo) {
-                        gsap.fromTo(jdgSelect, 
-                            { boxShadow: "0 0 0px rgba(59, 130, 246, 0)" }, 
-                            { boxShadow: "0 0 16px rgba(59, 130, 246, 0.5)", duration: 0.35, yoyo: true, repeat: 1 }
-                        );
-                    }
-                }
-            }
+            // หา Judgment ที่พบบ่อยที่สุด (Mode)
+            const suggestedJdg = Object.keys(counts).reduce((a, b) => counts[a] > counts[b] ? a : b);
+
+            // บังคับเลือก Judgment นั้นให้ทันที
+            jdgSelect.value = suggestedJdg;
+            
+            // เรียกฟังก์ชันเปลี่ยนสีปุ่มตาม Judgment (ที่มีอยู่ในโค้ดเดิมของคุณ)
+            handleJudgment(suggestedJdg);
+
+            // --- กิมมิก: Visual Feedback (บอกให้รู้ว่า AI เลือกให้) ---
+            // 1. เรืองแสงสีน้ำเงินที่ช่อง Judgment
+            gsap.fromTo(jdgSelect, 
+                { boxShadow: "0 0 0px rgba(59, 130, 246, 0)" }, 
+                { boxShadow: "0 0 20px rgba(59, 130, 246, 0.6)", duration: 0.4, yoyo: true, repeat: 1 }
+            );
+
+            // 2. แจ้งเตือนสั้นๆ (Optional)
+            toast(`AI: แนะนำ ${suggestedJdg} จากประวัติ ${historyMatches.length} รายการ`, "info");
         }
     }
 
     refreshNeonGlow();
-    if (typeof triggerClaimFormAutoDraft === 'function') triggerClaimFormAutoDraft();
 }
 
 function insertClaimRemarkPreset(presetText) {
@@ -13751,9 +13001,6 @@ function showAC(type, inputEl) {
 function onACInput(type, inputEl) {
     if (type === 'partNo' || (inputEl && inputEl.id === 'f-part')) {
         setPartLoading(true, 350);
-    }
-    if (type === 'defect' || (inputEl && inputEl.id === 'f-defect')) {
-        translateDefectToRemark();
     }
     renderACDropdown(type, inputEl);
     updateInputResetButton();
@@ -13900,7 +13147,7 @@ function applyACPick(type, value, inputEl) {
     else if (type === 'partName') autoFillFromPack(getMostFrequentPack(smartMemory.byPartName[key]));
     else if (type === 'supplier') autoFillFromPack(getMostFrequentPack(smartMemory.bySupplier[key]));
     else if (type === 'line') autoFillFromPack(getMostFrequentPack(smartMemory.byLine[key]));
-    else if (type === 'defect') translateDefectToRemark(true);
+    else if (type === 'defect') translateDefectToRemark();
     
     updateInputResetButton();
 
@@ -14944,10 +14191,7 @@ window.addEventListener('DOMContentLoaded', () => {
         $id('f-remark').addEventListener('input', refreshNeonGlow);
     }
 
-    if ($id('f-defect')) {
-        $id('f-defect').addEventListener('input', () => translateDefectToRemark());
-        $id('f-defect').addEventListener('change', () => translateDefectToRemark());
-    }
+    if ($id('f-defect')) $id('f-defect').addEventListener('change', translateDefectToRemark);
 
     // --- ผูก Event ของ Date Picker ใน Header ---
     const headerStart = document.getElementById('cd-start-date');
@@ -14996,6 +14240,26 @@ let dbActiveTab = 'overview';
 let charts = { yield: null, trend: null }; // ของเดิมที่มีอยู่
 let execCharts = { trend: null, part: null, pie: null }; // เพิ่มบรรทัดนี้เข้าไป
 
+function getClaimQuantity(record) {
+    const quantity = Number(String(record?.qty ?? 0).replace(/,/g, '').trim());
+    return Number.isFinite(quantity) ? quantity : 0;
+}
+
+function getClaimLotKey(record, fallbackIndex) {
+    const ref = String(record?.ref || '').trim().toUpperCase();
+    if (ref) return `ref:${ref}`;
+    return `record:${record?.id ?? fallbackIndex}`;
+}
+
+function getClaimJudgmentCategory(record) {
+    const judgment = String(record?.judgment || '').toUpperCase().trim();
+    if (judgment === 'CAN USE' || judgment === 'OK' || judgment.includes('CAN USE')) return 'OK';
+    if (judgment === 'SF' || judgment.includes('SPECIAL FOCUS')) return 'SF';
+    if (judgment === 'CTC' || judgment.includes('CHARGE')) return 'CTC';
+    if (judgment.includes('VENDOR') || judgment.includes('SUPPLIER')) return 'VENDOR';
+    return 'OK';
+}
+
 function refreshClaimDashboard() {
     // [CLEANUP] ล้างอนิเมชั่นเก่า
     gsap.killTweensOf(".cockpit-grid > div, .kpi-card-wrap, .chart-card, .trend-stat-val, [id*='-footer-']");
@@ -15019,40 +14283,33 @@ function refreshClaimDashboard() {
         return matchDate && matchVendor;
     });
 
-    const getQty = (arr) => arr.reduce((sum, r) => sum + (parseFloat(r.qty) || 0), 0);
-    const getLots = (arr) => new Set(arr.map(r => r.ref).filter(Boolean)).size;
+    const getQty = (arr) => arr.reduce((sum, r) => sum + getClaimQuantity(r), 0);
+    const getLots = (arr) => new Set(arr.map((r, index) => getClaimLotKey(r, index))).size;
 
     const getUnitSummary = (arr) => {
         const map = {};
         arr.forEach(r => {
             const unit = (r.unit || 'PCS').trim().toUpperCase();
-            const q = parseFloat(r.qty) || 0;
+            const q = getClaimQuantity(r);
             map[unit] = (map[unit] || 0) + q;
         });
         return map;
     };
 
     const totalQty = getQty(filtered);
-    const totalRows = filtered.length; 
     const totalLots = getLots(filtered);
 
     // --- [1. KPI หลัก] ---
     animateValue('kpi-total', 0, totalQty, 1200);
-    animateValue('kpi-total-lots', 0, totalRows, 1200);
+    animateValue('kpi-total-lots', 0, totalLots, 1200);
     if (typeof renderKpiTotalSparkline === 'function') {
         renderKpiTotalSparkline(filtered);
     }
     
     // --- [2. Fault Cards (SF, CTC, OK, Vendor)] ---
-    const updateFaultCard = (prefix, judgmentKey) => {
-        const subSet = filtered.filter(r => {
-            const j = (r.judgment || '').toUpperCase().trim();
-            if (prefix === 'ok') return j === 'CAN USE' || j === 'OK';
-            if (prefix === 'vendor') return j.includes('VENDOR');
-            if (prefix === 'sf') return j === 'SF';
-            if (prefix === 'ctc') return j === 'CTC';
-            return j === judgmentKey;
-        });
+    const categoryByPrefix = { ok: 'OK', sf: 'SF', ctc: 'CTC', vendor: 'VENDOR' };
+    const updateFaultCard = (prefix) => {
+        const subSet = filtered.filter(r => getClaimJudgmentCategory(r) === categoryByPrefix[prefix]);
         const qty = getQty(subSet);
         const lots = getLots(subSet);
         const ppm = totalQty > 0 ? Math.round((qty / totalQty) * 1000000) : 0;
@@ -15086,15 +14343,10 @@ function refreshClaimDashboard() {
         }
     };
 
-    ['sf', 'ctc', 'ok', 'vendor'].forEach(k =>
-        updateFaultCard(k, k === 'ok' ? 'CAN USE' : k.toUpperCase().includes('VENDOR') ? 'VENDOR FAULT' : k.toUpperCase())
-    );
+    ['sf', 'ctc', 'ok', 'vendor'].forEach(updateFaultCard);
 
     // --- [3. Yield & Speedometer Calculation] ---
-    const okQty = getQty(filtered.filter(r => {
-        const j = (r.judgment || '').toUpperCase().trim();
-        return j === 'CAN USE' || j === 'OK';
-    }));
+    const okQty = getQty(filtered.filter(r => getClaimJudgmentCategory(r) === 'OK'));
     const yieldRate = totalQty > 0 ? (okQty / totalQty) * 100 : 0;
     
     // ✅ เรียกใช้ฟังก์ชันหน้าปัดตรงนี้!
@@ -15104,22 +14356,6 @@ function refreshClaimDashboard() {
     animateValue('yield-pill', 0, yieldRate, 1200, 1, "%");
 
     // --- [4. Trend Stats & Charts] ---
-    const monthStats = new Array(12).fill(0);
-    if (Array.isArray(filtered)) {
-        filtered.forEach(r => {
-            if (!r || !r.date) return;
-            const m = new Date(r.date).getMonth();
-            if (m >= 0 && m < 12) {
-                monthStats[m] += (parseFloat(r.qty) || 0);
-            }
-        });
-    }
-    
-    const activeMonths = monthStats.filter(v => v > 0);
-    animateValue('trend-max', 0, monthStats.length ? Math.max(...monthStats, 0) : 0, 1000);
-    animateValue('trend-min', 0, activeMonths.length ? Math.min(...activeMonths) : 0, 1000);
-    animateValue('trend-avg', 0, activeMonths.length ? Math.round(activeMonths.reduce((a, b) => a + b, 0) / activeMonths.length) : 0, 1000);
-
     // Trigger ฟังก์ชันวาดกราฟอื่นๆ
     if (typeof renderDashboardCharts === 'function') renderDashboardCharts(yieldRate, filtered);
     if (typeof renderPareto === 'function') renderPareto(filtered);
@@ -15194,22 +14430,11 @@ function renderKpiTotalSparkline(records) {
                     if (diffHours >= 0 && diffHours < 24) {
                         const idx = 23 - diffHours;
                         if (hourlyData[idx]) {
-                            hourlyData[idx].qty += (parseFloat(r.qty) || 1);
+                            hourlyData[idx].qty += getClaimQuantity(r);
                         }
                     }
                 }
             }
-        });
-    }
-
-    // Fallback: If no hourly timestamp alignment found, simulate organic production wave based on total
-    const totalQty = records ? records.reduce((sum, r) => sum + (parseFloat(r.qty) || 0), 0) : 0;
-    const hasData = hourlyData.some(d => d.qty > 0);
-    if (!hasData) {
-        const base = totalQty > 0 ? Math.ceil(totalQty / 24) : 12;
-        hourlyData.forEach((d, idx) => {
-            const wave = Math.sin(idx / 2.5) * (base * 0.45) + Math.cos(idx / 1.8) * (base * 0.25);
-            d.qty = Math.max(3, Math.round(base + wave));
         });
     }
 
@@ -15428,7 +14653,7 @@ function renderDashboardCharts(yieldRate, filtered) {
     }));
 
     // รวมข้อมูลแยกรายเดือนเฉพาะปี targetYear เท่านั้น (ห้ามนำปีอื่นมารวมเด็ดขาด)
-    (filtered || []).forEach(r => {
+    (filtered || []).forEach((r, recordIndex) => {
         if (!r.date) return;
         const d = new Date(r.date);
         if (isNaN(d.getTime())) return;
@@ -15442,15 +14667,8 @@ function renderDashboardCharts(yieldRate, filtered) {
             // ถ้าเป็นปีปัจจุบันและเดือนเกินเดือนปัจจุบัน ไม่นับ
             if (isCurrentYear && mIdx > currentMonthIdx) return;
 
-            const qty = parseFloat(r.qty) || 0;
-            const rawJ = (r.judgment || '').toUpperCase().trim();
-
-            let jKey = 'OK';
-            if (rawJ === 'CAN USE' || rawJ === 'OK' || rawJ.includes('CAN USE')) jKey = 'OK';
-            else if (rawJ === 'SF' || rawJ.includes('SPECIAL FOCUS')) jKey = 'SF';
-            else if (rawJ === 'CTC' || rawJ.includes('CHARGE')) jKey = 'CTC';
-            else if (rawJ.includes('VENDOR') || rawJ.includes('SUPPLIER')) jKey = 'VENDOR';
-            else jKey = 'OK';
+            const qty = getClaimQuantity(r);
+            const jKey = getClaimJudgmentCategory(r);
 
             if (dataSet.OK[mIdx] === null) dataSet.OK[mIdx] = 0;
             if (dataSet.SF[mIdx] === null) dataSet.SF[mIdx] = 0;
@@ -15459,7 +14677,7 @@ function renderDashboardCharts(yieldRate, filtered) {
 
             dataSet[jKey][mIdx] += qty;
 
-            const lotIdentifier = (r.ref && r.ref.trim()) ? r.ref.trim() : `claim_${r.id || Math.random()}`;
+            const lotIdentifier = getClaimLotKey(r, recordIndex);
 
             monthDetails[mIdx].claimsCount += 1;
             monthDetails[mIdx].lots.add(lotIdentifier);
@@ -15490,11 +14708,7 @@ function renderDashboardCharts(yieldRate, filtered) {
     let totalPcsVal = 0;
 
     for (let i = 0; i <= maxEvalMonth; i++) {
-        const mOk = dataSet.OK[i] || 0;
-        const mSf = dataSet.SF[i] || 0;
-        const mCtc = dataSet.CTC[i] || 0;
-        const mVen = dataSet.VENDOR[i] || 0;
-        const mTotal = mOk + mSf + mCtc + mVen;
+        const mTotal = monthDetails[i].totalQty;
         totalPcsVal += mTotal;
         if (mTotal > 0) validTotals.push(mTotal);
     }
@@ -15729,14 +14943,51 @@ function renderDashboardCharts(yieldRate, filtered) {
     }
 }
 
-// กราฟ Pareto 80/20 Supplier Risks (ตัวเลขวิ่ง + แถบพลังเลื่อน)
-function renderPareto(filtered) {
-    const map = {};
-    filtered.filter(r => r.judgment === 'VENDOR FAULT' || r.judgment === 'SF' || r.judgment === 'CTC').forEach(r => {
-        map[r.supplier] = (map[r.supplier] || 0) + (parseInt(r.qty) || 0);
+function getSupplierFaultSummary(records) {
+    const suppliers = new Map();
+
+    records.forEach((record, recordIndex) => {
+        const category = getClaimJudgmentCategory(record);
+        const name = String(record.supplier || 'Unknown').trim() || 'Unknown';
+        const key = name.toUpperCase();
+        let summary = suppliers.get(key);
+        if (!summary) {
+            summary = {
+                name,
+                totalQty: 0,
+                lots: new Set(),
+                pns: new Set(),
+                sf: 0,
+                vendor: 0,
+                ctc: 0
+            };
+            suppliers.set(key, summary);
+        }
+
+        summary.lots.add(getClaimLotKey(record, recordIndex));
+
+        const partNo = String(record.partNo || '').trim().toUpperCase();
+        if (partNo) summary.pns.add(partNo);
+
+        if (category === 'OK') return;
+
+        const quantity = getClaimQuantity(record);
+        summary.totalQty += quantity;
+        if (category === 'SF') summary.sf += quantity;
+        else if (category === 'VENDOR') summary.vendor += quantity;
+        else if (category === 'CTC') summary.ctc += quantity;
     });
 
-    const top5 = Object.entries(map).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    return Array.from(suppliers.values());
+}
+
+// กราฟ Pareto 80/20 Supplier Risks (ตัวเลขวิ่ง + แถบพลังเลื่อน)
+function renderPareto(filtered) {
+    const top5 = getSupplierFaultSummary(filtered)
+        .filter(supplier => supplier.totalQty > 0)
+        .sort((a, b) => b.totalQty - a.totalQty)
+        .slice(0, 5)
+        .map(({ name, totalQty }) => [name, totalQty]);
     const container = $id('pareto-list');
     const insightEl = $id('pareto-insight-text');
 
@@ -15856,7 +15107,7 @@ function updateLiveFeed(records) {
         const line = (r.line || 'Unknown').trim().toUpperCase();
         if (!lineStats[line]) { lineStats[line] = { count: 0, totalQty: 0, latestPart: '', latestSupplier: '' }; }
         lineStats[line].count += 1;
-        lineStats[line].totalQty += (parseFloat(r.qty) || 0);
+        lineStats[line].totalQty += getClaimQuantity(r);
         lineStats[line].latestPart = r.partName || '-';
         lineStats[line].latestSupplier = r.supplier || '-';
     });
@@ -15924,35 +15175,14 @@ function renderVendorRadar(filtered) {
     const container = document.getElementById('vendor-risk-list');
     if (!container) return;
 
-    // 1. ประมวลผลข้อมูลเชิงลึก
-    const vendorMap = {};
-    filtered.forEach(r => {
-        const s = r.supplier || 'Unknown';
-        if (!vendorMap[s]) {
-            vendorMap[s] = { 
-                totalQty: 0, 
-                lots: new Set(), 
-                pns: new Set(),
-                sf: 0, vendor: 0, ctc: 0,
-                lastDate: r.date
-            };
-        }
-        const q = Number(r.qty || 0);
-        vendorMap[s].totalQty += q;
-        vendorMap[s].lots.add(r.ref);
-        vendorMap[s].pns.add(r.partNo);
-        
-        // แยกประเภท Judgment
-        const j = (r.judgment || '').toUpperCase();
-        if (j === 'SF') vendorMap[s].sf += q;
-        else if (j.includes('VENDOR')) vendorMap[s].vendor += q;
-        else if (j === 'CTC') vendorMap[s].ctc += q;
-    });
+    const sorted = getSupplierFaultSummary(filtered)
+        .filter(supplier => supplier.totalQty > 0)
+        .sort((a, b) => b.totalQty - a.totalQty)
+        .slice(0, 8);
+    const maxQty = sorted.length > 0 ? sorted[0].totalQty : 1;
 
-    const sorted = Object.entries(vendorMap).sort((a, b) => b[1].totalQty - a[1].totalQty).slice(0, 8);
-    const maxQty = sorted.length > 0 ? sorted[0][1].totalQty : 1;
-
-    container.innerHTML = sorted.map(([name, data], i) => {
+    container.innerHTML = sorted.map((data, i) => {
+        const name = data.name;
         // คำนวณเปอร์เซ็นต์สำหรับ Stacked Bar
         const sfPct = (data.sf / data.totalQty) * 100;
         const vdPct = (data.vendor / data.totalQty) * 100;
@@ -15998,7 +15228,7 @@ function renderVendorRadar(filtered) {
     }).join('');
 
     // เริ่มอนิเมชั่น
-    sorted.forEach(([name, data], i) => {
+    sorted.forEach((data, i) => {
         animateValue(`risk-qty-${i}`, 0, data.totalQty, 1500);
         setTimeout(() => {
             if ($id(`bar-vd-${i}`)) $id(`bar-vd-${i}`).style.width = (data.vendor / maxQty * 100) + '%';
@@ -17589,7 +16819,7 @@ const WapSupportLogs = (function () {
                     if (_user) safeLocalStorageSet(`wap_support_cache_${_user}`, JSON.stringify(stripped));
                     safeLocalStorageSet(`wap_support_cache_last`, JSON.stringify(stripped));
                     if (window.SQEIndexedDBManager && typeof SQEIndexedDBManager.saveTableCache === 'function') {
-                        SQEIndexedDBManager.saveTableCache(`wap_support_${_user}`, _records.slice(0, 300));
+                        SQEIndexedDBManager.saveTableCache(`wap_support_${_user}`, stripped);
                     }
                 }
             } catch (err) {
@@ -17860,7 +17090,7 @@ function applyDateFilter() {
                         <td style="text-align:center;">
                             ${safeImg ?
                                 `<span class="img-thumb" onclick="WapSupportLogs._openViewModal('${item.id}')">
-                                    <img src="${escapeHtml(safeImg)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="handleImgError(this)" style="width:100%; height:100%; object-fit:cover;" alt="Image" title="Click to view details">
+                                    <img src="${escapeHtml(safeImg)}" onerror="handleImgError(this)" style="width:100%; height:100%; object-fit:cover;" alt="Image" title="Click to view details">
                                  </span>` :
                                 `<span style="color:#e2e8f0; font-size:10px; font-weight:700;">N/A</span>`}
                         </td>
@@ -18255,67 +17485,23 @@ const commanderOptionsHtml = sortedStaffList.map(name =>
         const modal = document.createElement('div');
         modal.className = 'modal-overlay';
         modal.id = 'support-form-modal';
-        modal.style.cssText = 'position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:rgba(2,6,23,0.85);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);padding:12px;';
+        modal.style.cssText = 'position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,0.65);backdrop-filter:blur(4px);padding:10px;';
 
         modal.innerHTML = `
-            <div style="background:${isDark ? '#060a14' : '#ffffff'}; border:1px solid ${isDark ? 'rgba(56,189,248,0.35)' : '#cbd5e1'}; border-radius:16px; width:100%; max-width:740px; overflow:hidden; display:flex; flex-direction:column; max-height:94vh; box-shadow:${isDark ? '0 0 60px rgba(14,165,233,0.22), 0 35px 85px rgba(0,0,0,0.95)' : '0 25px 60px rgba(0,0,0,0.2)'}; font-family:'Inter', 'Kanit', sans-serif; position:relative; animation:modalPop .2s ease;">
-                
-                <!-- 1. Header (Premium Enterprise Grade) -->
-                <div class="claim-modal-header" style="position:relative; z-index:2; display:flex; justify-content:space-between; align-items:center; min-height:56px;">
-                    <div style="display:flex; align-items:center; gap:12px; z-index:3; position:relative;">
-                        <div style="width:42px; height:42px; border-radius:12px; background:linear-gradient(135deg, rgba(56,189,248,0.25) 0%, rgba(37,99,235,0.35) 100%); backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px); border:1px solid rgba(56,189,248,0.4); display:flex; align-items:center; justify-content:center; box-shadow:0 4px 14px rgba(0,0,0,0.25), inset 0 1px 1px rgba(255,255,255,0.4); flex-shrink:0; position:relative;">
-                            ${isEdit ? `
-                                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="filter:drop-shadow(0 2px 4px rgba(0,0,0,0.3));">
-                                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
-                                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
-                                </svg>
-                            ` : `
-                                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="filter:drop-shadow(0 2px 4px rgba(0,0,0,0.3));">
-                                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                                    <polyline points="14 2 14 8 20 8"></polyline>
-                                    <path d="M9 15l2 2 4-4" stroke="#38bdf8" stroke-width="2.5"></path>
-                                </svg>
-                            `}
-                            <span style="position:absolute; bottom:-2px; right:-2px; width:15px; height:15px; border-radius:50%; background:linear-gradient(135deg, #38bdf8, #2563eb); border:2px solid #0f172a; display:flex; align-items:center; justify-content:center; font-size:9px; color:#ffffff; font-weight:900; box-shadow:0 0 8px rgba(56,189,248,0.8); line-height:1;">
-                                ${isEdit ? '✎' : '+'}
-                            </span>
-                        </div>
-                        <div style="display:flex; flex-direction:column; gap:2px;">
-                            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                                <h3 style="margin:0; color:#ffffff; font-size:16px; font-weight:850; letter-spacing:0.3px; text-shadow:0 2px 4px rgba(0,0,0,0.25); font-family:'Prompt', sans-serif;">${isEdit ? 'แก้ไขรายงานเคลมชิ้นส่วน' : 'บันทึกรายงานเคลมใหม่'}</h3>
-                                <span style="background:rgba(255,255,255,0.18); backdrop-filter:blur(6px); border:1px solid rgba(255,255,255,0.3); color:#ffffff; font-size:9.5px; font-weight:800; padding:2px 8px; border-radius:999px; letter-spacing:0.4px; text-transform:uppercase; display:inline-flex; align-items:center; gap:4px; box-shadow:0 2px 6px rgba(0,0,0,0.12);">
-                                    <span style="width:6px; height:6px; border-radius:50%; background:#38bdf8; box-shadow:0 0 6px #38bdf8;"></span>
-                                    <span>${isEdit ? 'EDIT RECORD' : 'NEW CLAIM'}</span>
-                                </span>
-                            </div>
-                            <div style="color:rgba(255,255,255,0.85); font-size:11px; font-weight:600; display:flex; align-items:center; gap:6px; letter-spacing:0.2px;">
-                                <span>PARTS QUALITY CLAIM & DEFECT REPORTING</span>
-                                <span style="opacity:0.4;">•</span>
-                                <span style="opacity:0.95; font-weight:700; color:#93c5fd;">SQE & WAP PORTAL</span>
-                            </div>
-                        </div>
-                    </div>
-                    
-                    <div style="display:flex; align-items:center; gap:10px; z-index:3; position:relative;">
-                        <button type="button" onclick="this.closest('.modal-overlay').remove()" 
-                                style="background:rgba(255,255,255,0.14); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); border:1px solid rgba(255,255,255,0.25); color:#ffffff; width:34px; height:34px; border-radius:10px; cursor:pointer; font-size:14px; font-weight:800; display:flex; align-items:center; justify-content:center; transition:all 0.2s cubic-bezier(0.4, 0, 0.2, 1); box-shadow:0 2px 8px rgba(0,0,0,0.15);" 
-                                onmouseover="this.style.background='rgba(239,68,68,0.9)'; this.style.borderColor='rgba(239,68,68,1)'; this.style.transform='rotate(90deg) scale(1.05)';" 
-                                onmouseout="this.style.background='rgba(255,255,255,0.14)'; this.style.borderColor='rgba(255,255,255,0.25)'; this.style.transform='none';" 
-                                title="ปิดหน้าต่าง (Close Modal)" aria-label="Close">
-                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                                <line x1="18" y1="6" x2="6" y2="18"></line>
-                                <line x1="6" y1="6" x2="18" y2="18"></line>
-                            </svg>
-                        </button>
-                    </div>
+            <div style="background:#fff; border-radius:20px; width:100%; max-width:720px; overflow:hidden; display:flex; flex-direction:column; max-height:92vh; box-shadow:0 25px 50px rgba(0,0,0,0.25); animation:modalPop .2s ease;">
+                <!-- Header -->
+                <div style="background:#1e293b; color:#fff; padding:12px 18px; display:flex; justify-content:space-between; align-items:center;">
+                    <h3 style="font-size:13px; font-weight:800; text-transform:uppercase; letter-spacing:0.04em; display:flex; align-items:center; gap:8px; margin:0;">
+                        <span>${isEdit ? '📝 แก้ไขรายงานเคลมผลิต' : '✨ บันทึกรายงานเคลมใหม่'}</span>
+                    </h3>
+                    <button type="button" onclick="this.closest('.modal-overlay').remove()" style="background:none; border:none; color:#94a3b8; cursor:pointer; font-size:18px; transition:color 0.2s;" title="Close" aria-label="Close">✕</button>
                 </div>
                 
-                <form id="sup-form" style="padding:16px 20px; display:flex; flex-direction:column; gap:13px; overflow-y:auto; flex:1;">
-                    
+                <form id="sup-form" style="padding:14px 18px; display:flex; flex-direction:column; gap:10px; overflow-y:auto; flex:1;">
                     <!-- Offline Draft Status & Restore Indicator Banner -->
-                    <div id="offline-draft-banner" style="display:none; padding:10px 14px; border-radius:10px; font-size:11.5px; font-weight:700; align-items:center; justify-content:space-between; gap:10px; background:#eff6ff; border:1px solid #bfdbfe; color:#1e40af; transition:all 0.3s ease;">
+                    <div id="offline-draft-banner" style="display:none; padding:10px 14px; border-radius:12px; font-size:11px; font-weight:700; align-items:center; justify-content:space-between; gap:10px; transition:all 0.3s ease;">
                         <div style="display:flex; align-items:center; gap:8px;">
-                            <span id="offline-indicator-icon" style="font-size:14px;">💾</span>
+                            <span id="offline-indicator-icon" style="font-size:14px;">📶</span>
                             <span id="offline-indicator-text"></span>
                         </div>
                         <div id="offline-indicator-actions" style="display:flex; align-items:center; gap:6px;"></div>
@@ -18324,92 +17510,82 @@ const commanderOptionsHtml = sortedStaffList.map(name =>
                     <!-- ==========================================================
                          หมวดหมู่ 1: ชิ้นส่วน & รายละเอียดปัญหา (Smart Lookup)
                          ========================================================== -->
-                    <div class="claim-section-card" style="display:flex; flex-direction:column; gap:10px;">
-                        <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid rgba(226,232,240,0.8); padding-bottom:6px;">
-                            <label style="font-size:11.5px; font-weight:800; color:#1e40af; text-transform:uppercase; display:flex; align-items:center; gap:7px; margin:0; letter-spacing:0.3px;">
-                                <span style="display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; border-radius:6px; background:rgba(59,130,246,0.15); color:#2563eb; font-size:12px;">🧩</span>
-                                <span>1. ข้อมูลชิ้นส่วน & รายละเอียดปัญหา (SMART AUTO-COMPLETE)</span>
+                    <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:14px; padding:10px 12px; display:flex; flex-direction:column; gap:8px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #e2e8f0; padding-bottom:6px;">
+                            <label style="font-size:11px; font-weight:800; color:#0f172a; text-transform:uppercase; display:flex; align-items:center; gap:6px; margin:0;">
+                                <svg width="14" height="14" fill="none" stroke="#2563eb" viewBox="0 0 24 24" stroke-width="2.5"><path d="M9 12h6m-6 4h6m2 5H7a2 2 0 0 0-2-2V5a2 2 0 0 0 2-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+                                🧩 1. ชิ้นส่วน & รายละเอียดปัญหา (Smart Auto-Complete)
                             </label>
-                            <div style="display:flex; align-items:center; gap:8px;">
-                                <span id="smart-match-notice" style="display:none; font-size:9.5px; font-weight:800; color:#10b981; background:rgba(16,185,129,0.12); padding:2px 8px; border-radius:6px; border:1px solid rgba(16,185,129,0.3);"></span>
-                                <span style="font-size:10px; font-weight:800; color:#2563eb; background:#eff6ff; padding:2px 8px; border-radius:6px; border:1px solid #bfdbfe; font-family:monospace;">
-                                    📅 <span id="prob-date-badge">${parsedDateStr}</span>
+                            <div style="display:flex; align-items:center; gap:6px;">
+                                <span id="smart-match-notice" style="display:none; font-size:9.5px; font-weight:800; color:#059669; background:#d1fae5; padding:2px 8px; border-radius:6px; border:1px solid #6ee7b7;"></span>
+                                <span style="font-size:9.5px; font-weight:800; color:#0284c7; background:#e0f2fe; padding:2px 8px; border-radius:6px; border:1px solid #bae6fd; font-family:monospace;">
+                                    <span id="prob-date-badge">${parsedDateStr}</span>
                                 </span>
                             </div>
                         </div>
 
-                        <!-- Part Inputs Grid: Row 1 -->
-                        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px;">
-                            <!-- 1. ช่องรหัสพาร์ท (Part No.) -->
-                            <div>
-                                <label style="font-size:10.5px; font-weight:800; margin-bottom:4px; display:flex; align-items:center; gap:4px;">
-                                    <span>🔢 รหัสพาร์ท (Part No.)</span>
-                                    <span style="color:#ef4444;">*</span>
-                                </label>
-                                <div class="form-input-wrap" style="position:relative;">
-                                    <input type="text" id="prob-partno" 
-                                           value="${parsedPartNo}" 
-                                           placeholder="พิมพ์รหัสพาร์ท..." 
-                                           class="form-input" 
-                                           style="width:100%; height:34px; font-size:12px; font-weight:750; font-family:'DM Mono', monospace;" 
-                                           oninput="renderModalAC('partno', this)" 
-                                           onfocus="renderModalAC('partno', this)"
-                                           onclick="renderModalAC('partno', this)"
-                                           autocomplete="off" 
-                                           title="Part No" aria-label="Part No">
-                                </div>
-                            </div>
+<div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px;">
+    <!-- 1. ช่องรหัสพาร์ท (Part No.) -->
+    <div>
+        <label style="font-size:10px; font-weight:700; color:#475569; margin-bottom:2px; display:block;">🔢 รหัสพาร์ท (Part No.) *</label>
+        <div class="form-input-wrap" style="position:relative;"> <!-- เพิ่มตัวครอบเพื่อให้ Dropdown ลอยตรงตำแหน่ง -->
+            <input type="text" id="prob-partno" 
+                   value="${parsedPartNo}" 
+                   placeholder="พิมพ์รหัสพาร์ท..." 
+                   class="form-input" 
+                   style="width:100%; height:32px; font-size:11px; font-weight:700; font-family:monospace;" 
+                   oninput="renderModalAC('partno', this)" 
+                   onfocus="renderModalAC('partno', this)"
+                   onclick="renderModalAC('partno', this)"
+                   autocomplete="off" 
+                   title="Part No" aria-label="Part No">
+        </div>
+    </div>
 
-                            <!-- 2. ช่องชื่อพาร์ท (Part Name) -->
-                            <div>
-                                <label style="font-size:10.5px; font-weight:800; margin-bottom:4px; display:flex; align-items:center; gap:4px;">
-                                    <span>🧩 ชื่อพาร์ท (Part Name)</span>
-                                    <span style="color:#ef4444;">*</span>
-                                </label>
-                                <div class="form-input-wrap" style="position:relative;">
-                                    <input type="text" id="prob-part" 
-                                           value="${parsedPart}" 
-                                           placeholder="พิมพ์ชื่อพาร์ท..." 
-                                           class="form-input" 
-                                           style="width:100%; height:34px; font-size:12px; font-weight:700;" 
-                                           oninput="renderModalAC('partname', this)" 
-                                           onfocus="renderModalAC('partname', this)"
-                                           onclick="renderModalAC('partname', this)"
-                                           autocomplete="off" 
-                                           title="Part Name" aria-label="Part Name">
-                                </div>
-                            </div>
+    <!-- 2. ช่องชื่อพาร์ท (Part Name) -->
+    <div>
+        <label style="font-size:10px; font-weight:700; color:#475569; margin-bottom:2px; display:block;">🧩 ชื่อพาร์ท (Part Name) *</label>
+        <div class="form-input-wrap" style="position:relative;">
+            <input type="text" id="prob-part" 
+                   value="${parsedPart}" 
+                   placeholder="พิมพ์ชื่อพาร์ท..." 
+                   class="form-input" 
+                   style="width:100%; height:32px; font-size:11px; font-weight:700;" 
+                   oninput="renderModalAC('partname', this)" 
+                   onfocus="renderModalAC('partname', this)"
+                   onclick="renderModalAC('partname', this)"
+                   autocomplete="off" 
+                   title="Part Name" aria-label="Part Name">
+        </div>
+    </div>
 
-                            <!-- 3. ช่องผู้จำหน่าย (Supplier) -->
-                            <div>
-                                <label style="font-size:10.5px; font-weight:800; margin-bottom:4px; display:flex; align-items:center; gap:4px;">
-                                    <span>🏭 ผู้จำหน่าย (Supplier)</span>
-                                </label>
-                                <div class="form-input-wrap" style="position:relative;">
-                                    <input type="text" id="prob-supplier" name="supplier"
-                                           value="${parsedSupplier}" 
-                                           placeholder="พิมพ์ชื่อผู้จำหน่าย..." 
-                                           class="form-input" 
-                                           style="width:100%; height:34px; font-size:12px; font-weight:700;" 
-                                           oninput="renderModalAC('supplier', this)" 
-                                           onfocus="renderModalAC('supplier', this)"
-                                           onclick="renderModalAC('supplier', this)"
-                                           autocomplete="off" 
-                                           title="Supplier Name" aria-label="Supplier Name">
-                                </div>
-                            </div>
-                        </div>
+    <!-- 3. ช่องผู้จำหน่าย (Supplier) -->
+    <div>
+        <label style="font-size:10px; font-weight:700; color:#475569; margin-bottom:2px; display:block;">🏭 ผู้จำหน่าย (Supplier)</label>
+        <div class="form-input-wrap" style="position:relative;">
+            <input type="text" id="prob-supplier" name="supplier"
+                   value="${parsedSupplier}" 
+                   placeholder="พิมพ์ชื่อผู้จำหน่าย..." 
+                   class="form-input" 
+                   style="width:100%; height:32px; font-size:11px; font-weight:700; color:#0284c7;" 
+                   oninput="renderModalAC('supplier', this)" 
+                   onfocus="renderModalAC('supplier', this)"
+                   onclick="renderModalAC('supplier', this)"
+                   autocomplete="off" 
+                   title="Supplier Name" aria-label="Supplier Name">
+        </div>
+    </div>
+</div>
 
-                        <!-- Part Inputs Grid: Row 2 (Category, Area, Defect) -->
-                        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px;">
+                        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px;">
                             <div>
-                                <label style="font-size:10.5px; font-weight:800; margin-bottom:4px; display:block;">📦 หมวดหมู่พาร์ท</label>
+                                <label style="font-size:10px; font-weight:700; color:#475569; margin-bottom:2px; display:block;">📦 หมวดหมู่พาร์ท</label>
                                 <div class="form-input-wrap" style="position:relative;">
                                     <input type="text" id="f-sup-part-cat" name="part" 
                                            value="${parsedCategory || ''}" 
                                            placeholder="พิมพ์/เลือกหมวดหมู่..." 
                                            class="form-input" 
-                                           style="width:100%; height:34px; font-size:11.5px; font-weight:650;" 
+                                           style="width:100%; height:32px; font-size:11px; font-weight:600;" 
                                            oninput="renderModalAC('category', this)" 
                                            onfocus="renderModalAC('category', this)" 
                                            onclick="renderModalAC('category', this)" 
@@ -18418,87 +17594,70 @@ const commanderOptionsHtml = sortedStaffList.map(name =>
                                 </div>
                             </div>
 
-                            <div>
-                                <label style="font-size:10.5px; font-weight:800; margin-bottom:4px; display:block;">📍 ผู้แจ้ง / พื้นที่ (Area/Dept)</label>
-                                <div class="form-input-wrap" style="position:relative;">
-                                    <input type="text" id="prob-user" 
-                                           value="${parsedUser}" 
-                                           placeholder="เช่น OSA-A1" 
-                                           class="form-input" 
-                                           style="width:100%; height:34px; font-size:11.5px; font-weight:650;" 
-                                           oninput="renderModalAC('user', this)" 
-                                           onfocus="renderModalAC('user', this)" 
-                                           onclick="renderModalAC('user', this)" 
-                                           autocomplete="off" 
-                                           title="User/Area" aria-label="User/Area">
-                                </div>
-                            </div>
-
-                            <div>
-                                <label style="font-size:10.5px; font-weight:800; color:#ef4444; margin-bottom:4px; display:block;">⚠️ อาการเสีย (Defect)</label>
-                                <div class="form-input-wrap" style="position:relative;">
-                                    <input type="text" id="prob-defect" 
-                                           value="${parsedDefect}" 
-                                           placeholder="ระบุอาการเสีย..." 
-                                           class="form-input" 
-                                           style="width:100%; height:34px; font-size:12px; font-weight:750; color:#ef4444;" 
-                                           oninput="renderModalAC('defect', this)" 
-                                           onfocus="renderModalAC('defect', this)" 
-                                           onclick="renderModalAC('defect', this)" 
-                                           autocomplete="off" 
-                                           title="Defect" aria-label="Defect">
-                                </div>
-                            </div>
+<div>
+    <label style="font-size:10px; font-weight:700; color:#475569; margin-bottom:2px; display:block;">📍 ผู้แจ้ง / พื้นที่ (Area/Dept)</label>
+    <div class="form-input-wrap" style="position:relative;"> <!-- เพิ่มตัวครอบ -->
+        <input type="text" id="prob-user" 
+               value="${parsedUser}" 
+               placeholder="เช่น OSA-A1" 
+               class="form-input" 
+               style="width:100%; height:32px; font-size:11px; font-weight:600;" 
+               oninput="renderModalAC('user', this)" 
+               onfocus="renderModalAC('user', this)"
+               onclick="renderModalAC('user', this)"
+               autocomplete="off" 
+               title="User/Area" aria-label="User/Area">
+    </div>
+</div>
+<div>
+    <label style="font-size:10px; font-weight:700; color:#e11d48; margin-bottom:2px; display:block;">⚠️ อาการเสีย (Defect Detail)</label>
+    <div class="form-input-wrap" style="position:relative;"> <!-- เพิ่มตัวครอบ -->
+        <input type="text" id="prob-defect" 
+               value="${parsedDefect}" 
+               placeholder="ระบุอาการเสีย..." 
+               class="form-input" 
+               style="width:100%; height:32px; font-size:11px; font-weight:700; color:#e11d48;" 
+               oninput="renderModalAC('defect', this)" 
+               onfocus="renderModalAC('defect', this)"
+               onclick="renderModalAC('defect', this)"
+               autocomplete="off" 
+               title="Defect" aria-label="Defect">
+    </div>
+</div>
                         </div>
 
-                        <!-- Live Problem Preview Card (Neat, Multi-line & Clean Spacing) -->
-                        <div class="problem-preview-card" style="margin-top:4px; padding:10px 14px; border-radius:10px; display:flex; flex-direction:column; gap:8px;">
-                            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; border-bottom:1px solid rgba(226,232,240,0.7); padding-bottom:6px;">
-                                <div style="display:flex; align-items:center; gap:8px;">
-                                    <span style="font-size:10.5px; font-weight:900; color:#2563eb; letter-spacing:0.5px; text-transform:uppercase; display:inline-flex; align-items:center; gap:5px;">
-                                        <span style="display:inline-block; width:7px; height:7px; border-radius:50%; background:#2563eb;"></span>
-                                        PREVIEW:
-                                    </span>
-                                    <span style="font-size:10px; font-weight:700; color:#64748b; background:rgba(37,99,235,0.08); padding:2px 8px; border-radius:9999px;">ประโยคสรุปปัญหา (Real-time)</span>
-                                </div>
-                                <button type="button" id="btn-copy-problem-sentence" onclick="this.closest('#support-form-modal')._copyProblemSentence()" style="display:inline-flex; align-items:center; gap:5px; background:#ffffff; border:1px solid #cbd5e1; color:#334155; border-radius:6px; font-size:11px; font-weight:750; padding:4px 10px; cursor:pointer; flex-shrink:0; transition:all 0.15s ease;" title="คัดลอกประโยคสรุปปัญหา">
-                                    <span>📋 คัดลอก</span>
-                                </button>
-                            </div>
-                            <div id="prob-preview-text" style="font-size:12px; font-weight:600; font-family:'DM Mono', monospace, Consolas; color:#1e293b; line-height:1.65; word-break:break-word; white-space:pre-wrap; min-height:20px;"></div>
+                        <!-- Live Preview Banner -->
+                        <div style="background:#ffffff; border:1px solid #cbd5e1; border-radius:8px; padding:8px 10px; font-size:10.5px; color:#334155; display:flex; align-items:flex-start; gap:8px;">
+                            <span style="font-size:9px; font-weight:800; color:#64748b; text-transform:uppercase; flex-shrink:0; padding-top:1px;">PREVIEW:</span>
+                            <span id="prob-preview-text" style="color:#0f172a; font-weight:700; font-family:monospace; word-break:break-word; white-space:pre-wrap; flex:1; line-height:1.45;"></span>
                         </div>
                         <input type="hidden" id="f-sup-problem" name="problem" value="">
                     </div>
 
                     <!-- ==========================================================
-                         หมวดหมู่ 2: วันที่ การแก้ไข & จำนวนชิ้นงาน (Action & Quantities)
+                         หมวดหมู่ 2: ข้อมูลการแก้ไข & จำนวน (Action & Quantities)
                          ========================================================== -->
-                    <div class="claim-section-card" style="display:flex; flex-direction:column; gap:10px;">
-                        <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid rgba(226,232,240,0.8); padding-bottom:6px;">
-                            <label style="font-size:11.5px; font-weight:850; color:#1e40af; text-transform:uppercase; display:flex; align-items:center; gap:7px; margin:0; letter-spacing:0.3px;">
-                                <span style="display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; border-radius:6px; background:rgba(14,165,233,0.15); color:#0284c7; font-size:12px;">⚙️</span>
-                                <span>2. วันที่ การแก้ไข & จำนวนชิ้นงาน</span>
-                            </label>
-                            <span style="font-size:10px; font-weight:800; color:#64748b; background:#f1f5f9; border:1px solid #e2e8f0; padding:2px 8px; border-radius:6px;">🔢 คำนวณ NG อัตโนมัติ</span>
-                        </div>
+                    <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:14px; padding:10px 12px; display:flex; flex-direction:column; gap:8px;">
+                        <label style="font-size:11px; font-weight:800; color:#0f172a; text-transform:uppercase; display:flex; align-items:center; gap:6px; margin:0; border-bottom:1px solid #e2e8f0; padding-bottom:6px;">
+                            ⚙️ 2. วันที่ การแก้ไข & จำนวนชิ้นงาน
+                        </label>
 
-                        <!-- Date, Action, Report Type Grid -->
-                        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px;">
+<div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px;">
+    <div>
+        <label style="font-size:10px; font-weight:700; color:#475569; margin-bottom:2px; display:block;">📅 วันที่รายงาน</label>
+        <input type="date" id="f-sup-date" name="date" 
+            value="${initialFormDate}" 
+            class="form-input" style="width:100%; height:32px; font-size:11px;" required title="Date" aria-label="Date">
+    </div>
+ 
                             <div>
-                                <label style="font-size:10.5px; font-weight:800; margin-bottom:4px; display:block;">📅 วันที่รายงาน</label>
-                                <input type="date" id="f-sup-date" name="date" 
-                                    value="${initialFormDate}" 
-                                    class="form-input" style="width:100%; height:34px; font-size:11.5px; font-weight:700;" required title="Date" aria-label="Date">
-                            </div>
-
-                            <div>
-                                <label style="font-size:10.5px; font-weight:800; margin-bottom:4px; display:block;">🔧 การแก้ไข (ACTION)</label>
+                                <label style="font-size:10px; font-weight:700; color:#475569; margin-bottom:2px; display:block;">🔧 การแก้ไข (ACTION)</label>
                                 <div class="form-input-wrap" style="position:relative;">
                                     <input type="text" id="f-sup-action" name="action" 
                                            value="${isEdit ? (r.action || '') : ''}" 
                                            placeholder="พิมพ์/เลือก ACTION..." 
                                            class="form-input" 
-                                           style="width:100%; height:34px; font-size:11.5px; font-weight:650;" 
+                                           style="width:100%; height:32px; font-size:11px; font-weight:600;" 
                                            oninput="renderModalAC('action', this)" 
                                            onfocus="renderModalAC('action', this)" 
                                            onclick="renderModalAC('action', this)" 
@@ -18506,15 +17665,14 @@ const commanderOptionsHtml = sortedStaffList.map(name =>
                                            title="Action" aria-label="Action">
                                 </div>
                             </div>
-
                             <div>
-                                <label style="font-size:10.5px; font-weight:800; margin-bottom:4px; display:block;">📋 ประเภทรายงาน</label>
+                                <label style="font-size:10px; font-weight:700; color:#475569; margin-bottom:2px; display:block;">📋 ประเภทรายงาน</label>
                                 <div class="form-input-wrap" style="position:relative;">
                                     <input type="text" id="f-sup-report" name="report" 
                                            value="${isEdit ? (r.report === 'RP' ? 'RP Report' : (r.report === 'RECORDS' ? 'Records' : (r.report === 'VF' ? 'VF Report' : (r.report || '')))) : ''}" 
                                            placeholder="พิมพ์/เลือกประเภท..." 
                                            class="form-input" 
-                                           style="width:100%; height:34px; font-size:11.5px; font-weight:700;" 
+                                           style="width:100%; height:32px; font-size:11px; font-weight:600;" 
                                            oninput="renderModalAC('report', this); if (this.closest('#support-form-modal')?._handleReportChange) this.closest('#support-form-modal')._handleReportChange(); else if (this.closest('#support-form-modal')?._syncProblemSentence) this.closest('#support-form-modal')._syncProblemSentence();" 
                                            onchange="if (this.closest('#support-form-modal')?._handleReportChange) this.closest('#support-form-modal')._handleReportChange(); else if (this.closest('#support-form-modal')?._syncProblemSentence) this.closest('#support-form-modal')._syncProblemSentence();"
                                            onfocus="renderModalAC('report', this)" 
@@ -18525,31 +17683,27 @@ const commanderOptionsHtml = sortedStaffList.map(name =>
                             </div>
                         </div>
 
-                        <!-- Quantities Row (Clean, readable inputs) -->
-                        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px;">
-                            <!-- LOT QTY -->
+                        <!-- Quantities row -->
+                        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px;">
                             <div>
-                                <label style="font-size:10.5px; font-weight:800; margin-bottom:4px; display:block;">📦 LOT NO. (QTY รวม)</label>
-                                <input type="number" id="f-sup-lot" name="lot" value="${r.lot || ''}" class="form-input" style="width:100%; height:34px; font-size:13px; font-weight:800; font-family:'DM Mono', monospace;" placeholder="0" oninput="WapSupportLogs.calcNG()" title="จำนวนทั้งหมด" aria-label="จำนวนทั้งหมด">
+                                <label style="font-size:10px; font-weight:800; color:#475569; margin-bottom:2px; display:block;">📦 LOT NO. (QTY รวม)</label>
+                                <input type="number" id="f-sup-lot" name="lot" value="${r.lot || ''}" class="form-input" style="width:100%; height:32px; font-size:11px; font-weight:700;" placeholder="0" oninput="WapSupportLogs.calcNG()" title="จำนวนทั้งหมด" aria-label="จำนวนทั้งหมด">
                             </div>
-
-                            <!-- OK QTY -->
                             <div>
-                                <label style="font-size:10.5px; font-weight:800; color:#10b981; margin-bottom:4px; display:block;">✅ OK QTY</label>
-                                <input type="number" id="f-sup-ok" name="ok" value="${r.ok || ''}" class="form-input" style="width:100%; height:34px; font-size:13px; font-weight:800; font-family:'DM Mono', monospace; color:#10b981;" placeholder="0" oninput="WapSupportLogs.calcNG()" title="OK Qty" aria-label="OK Qty">
+                                <label style="font-size:10px; font-weight:800; color:#059669; margin-bottom:2px; display:block;">✅ OK QTY</label>
+                                <input type="number" id="f-sup-ok" name="ok" value="${r.ok || ''}" class="form-input" style="width:100%; height:32px; font-size:11px; font-weight:700;" placeholder="0" oninput="WapSupportLogs.calcNG()" title="OK Qty" aria-label="OK Qty">
                             </div>
-
-                            <!-- NG QTY (Auto) -->
                             <div>
-                                <label style="font-size:10.5px; font-weight:800; color:#ef4444; margin-bottom:4px; display:block;">❌ NG QTY (Auto)</label>
-                                <input type="number" id="f-sup-ng" name="ng" value="${r.ng || ''}" class="form-input" style="width:100%; height:34px; font-size:13px; font-weight:900; font-family:'DM Mono', monospace; background:rgba(239,68,68,0.06); color:#ef4444; border-color:rgba(239,68,68,0.3);" readonly placeholder="0" title="NG Qty" aria-label="NG Qty">
+                                <label style="font-size:10px; font-weight:800; color:#ef4444; margin-bottom:2px; display:block;">❌ NG QTY (Auto)</label>
+                                <input type="number" id="f-sup-ng" name="ng" value="${r.ng || ''}" class="form-input" style="width:100%; height:32px; font-size:11px; font-weight:800; background:#fff1f2; color:#e11d48;" readonly placeholder="0" title="NG Qty" aria-label="NG Qty">
                             </div>
                         </div>
 
                         <!-- Conditional RP Report Row: P/O# & INV.# (แสดงเฉพาะเมื่อเลือก RP Report) -->
-                        <div id="rp-fields-row" style="display:none; grid-template-columns:1fr 1fr; gap:10px; margin-top:2px;">
+                        <div id="rp-fields-row" style="display:none; grid-template-columns:1fr 1fr; gap:8px; margin-top:2px;">
+                            <!-- 1. P/O# (ก่อน บันทึกเป็นภารกิจพิเศษ) -->
                             <div id="f-po-input" style="display:none;">
-                                <label style="font-size:10.5px; font-weight:800; color:#2563eb; margin-bottom:4px; display:flex; align-items:center; gap:4px;">
+                                <label style="font-size:10px; font-weight:800; color:#2563eb; margin-bottom:2px; display:flex; align-items:center; gap:4px;">
                                     <span>📑 P/O# (Purchase Order)</span>
                                 </label>
                                 <div style="position:relative;">
@@ -18557,14 +17711,15 @@ const commanderOptionsHtml = sortedStaffList.map(name =>
                                            value="${r.po_no || r.po || (r.report_data && r.report_data.vf_data ? r.report_data.vf_data.po_no : '') || ''}" 
                                            placeholder="ระบุหมายเลข P/O#..." 
                                            class="form-input" 
-                                           style="width:100%; height:34px; font-size:11.5px; font-weight:750; font-family:'DM Mono', monospace;" 
+                                           style="width:100%; height:32px; font-size:11px; font-weight:700; font-family:monospace;" 
                                            autocomplete="off" 
                                            title="P/O#" aria-label="P/O#">
                                 </div>
                             </div>
 
+                            <!-- 2. INV.# (ก่อน เปิดเคสวิเคราะห์ 8D Report) -->
                             <div id="f-inv-input" style="display:none;">
-                                <label style="font-size:10.5px; font-weight:800; color:#e11d48; margin-bottom:4px; display:flex; align-items:center; gap:4px;">
+                                <label style="font-size:10px; font-weight:800; color:#e11d48; margin-bottom:2px; display:flex; align-items:center; gap:4px;">
                                     <span>🧾 INV.# (Invoice No.)</span>
                                 </label>
                                 <div style="position:relative;">
@@ -18572,37 +17727,38 @@ const commanderOptionsHtml = sortedStaffList.map(name =>
                                            value="${r.inv_no || r.inv || (r.report_data && r.report_data.vf_data ? r.report_data.vf_data.inv_no : '') || ''}" 
                                            placeholder="ระบุหมายเลข INV.#..." 
                                            class="form-input" 
-                                           style="width:100%; height:34px; font-size:11.5px; font-weight:750; font-family:'DM Mono', monospace;" 
+                                           style="width:100%; height:32px; font-size:11px; font-weight:700; font-family:monospace;" 
                                            autocomplete="off" 
                                            title="INV.#" aria-label="INV.#">
                                 </div>
                             </div>
                         </div>
 
-                        <!-- Integrated Toggles Side-by-Side (Special Job & 8D) -->
-                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:2px;">
+                        <!-- Row 3: Integrated Toggles Side-by-Side right after Quantities -->
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:2px;">
                             <!-- 1. Toggle: Special Jobs (Blue Theme) -->
-                            <div id="sync-container" style="padding:10px 14px; background:#f0f7ff; border:1.5px dashed #93c5fd; border-radius:10px; display:flex; align-items:center; justify-content:space-between; gap:10px;">
+                            <div style="padding:8px 12px; background:rgba(59, 130, 246, 0.08); border:1px dashed rgba(59, 130, 246, 0.45); border-radius:10px; display:flex; align-items:center; justify-content:space-between; gap:10px;" id="sync-container">
                                 <div style="display:flex; align-items:center; gap:8px; flex:1;">
-                                    <div class="toggle-icon-box" style="width:32px; height:32px; background:#ffffff; border-radius:8px; display:flex; align-items:center; justify-content:center; color:#2563eb; flex-shrink:0; box-shadow:0 1px 4px rgba(0,0,0,0.1);">
-                                        <svg width="17" height="17" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.6"><path d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+                                    <div class="toggle-icon-badge" style="width:28px; height:28px; background:#fff; border-radius:8px; display:flex; align-items:center; justify-content:center; color:#3b82f6; flex-shrink:0; box-shadow:0 1px 3px rgba(0,0,0,0.1);">
+                                        <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5"><path d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
                                     </div>
                                     <div style="flex:1;">
-                                        <p class="special-mission-label" style="font-size:11.5px; font-weight:800; margin:0; color:#1e40af;">บันทึกเป็นภารกิจพิเศษ</p>
-                                        <div style="margin-top:4px; display:none;" id="commander-input-wrap">
-                                            <div class="form-input-wrap" style="position:relative;">
-                                                <input type="text" id="sync-commander-name" 
-                                                       value="${r.assigned_by || ''}" 
-                                                       placeholder="🔍 ระบุชื่อผู้สั่งงาน..." 
-                                                       class="form-input" 
-                                                       style="width:100%; height:28px; font-size:11px; font-weight:700; color:#1e40af;" 
-                                                       oninput="renderModalAC('commander', this)" 
-                                                       onfocus="renderModalAC('commander', this)"
-                                                       onclick="renderModalAC('commander', this)"
-                                                       autocomplete="off" 
-                                                       title="Commander" aria-label="Commander">
-                                            </div>
-                                        </div>
+                                        <p class="special-mission-label" style="font-size:10.5px; font-weight:800; color:#0f172a; margin:0; text-transform:uppercase; letter-spacing:0.01em;">บันทึกเป็นภารกิจพิเศษ</p>
+<div style="margin-top:3px; display:none;" id="commander-input-wrap">
+    <!-- ใช้โครงสร้างเดียวกับ Part No เพื่อให้ Dropdown แสดงผลตรงตำแหน่ง -->
+    <div class="form-input-wrap" style="position:relative;">
+        <input type="text" id="sync-commander-name" 
+               value="${r.assigned_by || ''}" 
+               placeholder="🔍 ค้นหาหรือเลือกชื่อผู้สั่งงาน..." 
+               class="form-input" 
+               style="width:100%; height:32px; font-size:11px; font-weight:700; color:#1e40af;" 
+               oninput="renderModalAC('commander', this)" 
+               onfocus="renderModalAC('commander', this)"
+               onclick="renderModalAC('commander', this)"
+               autocomplete="off" 
+               title="Commander" aria-label="Commander">
+    </div>
+</div>
                                     </div>
                                 </div>
                                 <label class="premium-toggle">
@@ -18612,13 +17768,13 @@ const commanderOptionsHtml = sortedStaffList.map(name =>
                             </div>
 
                             <!-- 2. Toggle: 8D Report (Red Theme) -->
-                            <div id="8d-container" style="padding:10px 14px; background:#fff1f2; border:1.5px dashed #fecdd3; border-radius:10px; display:flex; align-items:center; justify-content:space-between; gap:10px;">
+                            <div style="padding:8px 12px; background:rgba(225, 29, 72, 0.08); border:1px dashed rgba(225, 29, 72, 0.45); border-radius:10px; display:flex; align-items:center; justify-content:space-between; gap:10px;" id="8d-container">
                                 <div style="display:flex; align-items:center; gap:8px; flex:1;">
-                                    <div class="toggle-icon-box" style="width:32px; height:32px; background:#ffffff; border-radius:8px; display:flex; align-items:center; justify-content:center; color:#e11d48; flex-shrink:0; font-weight:900; font-size:13px; box-shadow:0 1px 4px rgba(0,0,0,0.1);">
+                                    <div class="toggle-icon-badge" style="width:28px; height:28px; background:#fff; border-radius:8px; display:flex; align-items:center; justify-content:center; color:#e11d48; flex-shrink:0; font-weight:950; font-size:12px; box-shadow:0 1px 3px rgba(0,0,0,0.1);">
                                         8D
                                     </div>
                                     <div style="flex:1;">
-                                        <p class="d8-report-label" style="font-size:11.5px; font-weight:800; margin:0; color:#9f1239;">เปิดเคสวิเคราะห์ 8D Report</p>
+                                        <p class="d8-report-label" style="font-size:10.5px; font-weight:800; color:#0f172a; margin:0; text-transform:uppercase; letter-spacing:0.01em;">เปิดเคสวิเคราะห์ 8D Report</p>
                                     </div>
                                 </div>
                                 <label class="premium-toggle">
@@ -18632,14 +17788,13 @@ const commanderOptionsHtml = sortedStaffList.map(name =>
                     <!-- ==========================================================
                          หมวดหมู่ 3: รูปภาพหลักฐาน (Evidence Image Upload - 2 Modes)
                          ========================================================== -->
-                    <div id="evidence-section-container" class="claim-section-card" style="display:flex; flex-direction:column; gap:10px;">
+                    <div id="evidence-section-container" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:14px; padding:12px; display:flex; flex-direction:column; gap:8px;">
                         <!-- Header & Status Badge -->
-                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; border-bottom:1px solid rgba(226,232,240,0.8); padding-bottom:6px;">
-                            <label style="font-size:11.5px; font-weight:800; color:#1e40af; text-transform:uppercase; display:flex; align-items:center; gap:7px; margin:0; letter-spacing:0.3px;">
-                                <span style="display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; border-radius:6px; background:rgba(99,102,241,0.15); color:#6366f1; font-size:12px;">📸</span>
-                                <span>3. รูปภาพหลักฐาน (EVIDENCE)</span>
+                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+                            <label style="font-size:11px; font-weight:800; color:#0f172a; text-transform:uppercase; display:flex; align-items:center; gap:6px; margin:0;">
+                                📸 3. รูปภาพหลักฐาน (EVIDENCE)
                             </label>
-                            <span id="img-status-badge" style="font-size:10px; font-weight:800; padding:2px 8px; border-radius:6px; transition:all 0.25s ease;"></span>
+                            <span id="img-status-badge" style="font-size:9.5px; font-weight:800; padding:2px 8px; border-radius:6px; transition:all 0.25s ease;"></span>
                         </div>
 
                         <!-- Mode Switcher Tabs (แบบที่ 1 / แบบที่ 2) -->
@@ -18658,12 +17813,12 @@ const commanderOptionsHtml = sortedStaffList.map(name =>
 
                         <!-- Mode 1: Single File Upload Area -->
                         <div id="evidence-mode-single-pane" style="display:flex; flex-direction:column; gap:6px;">
-                            <div id="img-dropzone" style="border:1.5px dashed #cbd5e1; border-radius:12px; background:transparent; position:relative; padding:14px; min-height:85px; display:flex; align-items:center; justify-content:center; transition:all 0.2s ease; cursor:pointer;" title="คลิกเพื่อเลือกไฟล์รูปภาพจากเครื่อง หรือลากไฟล์มาวาง">
+                            <div id="img-dropzone" style="border:1.5px dashed #cbd5e1; border-radius:12px; background:#ffffff; position:relative; padding:12px; min-height:80px; display:flex; align-items:center; justify-content:center; transition:all 0.2s ease; cursor:pointer;" title="คลิกเพื่อเลือกไฟล์รูปภาพจากเครื่อง หรือลากไฟล์มาวาง">
                                 <input type="file" id="img-input" accept="image/*" style="display:none;" title="Img Input" aria-label="Img Input">
                                 <div id="img-preview-area" style="text-align:center; display:flex; align-items:center; justify-content:center; gap:8px; width:100%; position:relative;">
                                     ${r.imageUrl ? `
                                         <div class="evidence-single-preview-wrap">
-                                            <img src="${r.imageUrl}" style="max-height:100px; max-width:100%; border-radius:8px; box-shadow:0 3px 12px rgba(0,0,0,0.2);" alt="Evidence Single" />
+                                            <img src="${r.imageUrl}" style="max-height:95px; max-width:100%; border-radius:8px; box-shadow:0 2px 8px rgba(0,0,0,0.15);" alt="Evidence Single" />
                                             <div class="evidence-single-actions">
                                                 <button type="button" class="evidence-preview-btn btn-rotate-single" title="หมุนรูปภาพ 90°">↻ หมุน</button>
                                                 <button type="button" class="evidence-preview-btn btn-zoom-single" title="ขยายดูภาพใหญ่">🔍 ขยาย</button>
@@ -18671,14 +17826,14 @@ const commanderOptionsHtml = sortedStaffList.map(name =>
                                             </div>
                                         </div>
                                     ` : `
-                                        <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; pointer-events:none; padding:4px 0; text-align:center;">
-                                            <div style="display:inline-flex; align-items:center; gap:8px; font-size:12.5px; font-weight:750;">
+                                        <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; color:#475569; pointer-events:none; padding:4px 0; text-align:center;">
+                                            <div style="display:inline-flex; align-items:center; gap:8px; font-size:12.5px; font-weight:700; color:#1e293b;">
                                                 <svg width="22" height="22" fill="none" stroke="#2563eb" viewBox="0 0 24 24" stroke-width="2.2"><path d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
                                                 <span style="color:#2563eb; font-weight:800; text-decoration:underline;">คลิกเลือกรูปภาพจากเครื่อง</span>
-                                                <span style="opacity:0.8;">หรือ ลากวางไฟล์ภาพที่นี่</span>
+                                                <span style="color:#64748b;">หรือ ลากวางไฟล์ภาพที่นี่</span>
                                             </div>
                                             <div style="display:inline-flex; align-items:center; gap:6px; margin-top:2px;">
-                                                <span style="background:rgba(59,130,246,0.1); color:#2563eb; font-size:10px; font-weight:800; padding:2px 8px; border-radius:6px; border:1px solid #bfdbfe;">📋 วางภาพจากคลิปบอร์ดได้ทันที (Ctrl + V)</span>
+                                                <span style="background:#eff6ff; color:#2563eb; font-size:10px; font-weight:800; padding:2px 8px; border-radius:6px; border:1px solid #bfdbfe;">📋 หรือกด Ctrl + V วางรูปจากคลิปบอร์ดได้ทันที</span>
                                             </div>
                                         </div>
                                     `}
@@ -18688,8 +17843,8 @@ const commanderOptionsHtml = sortedStaffList.map(name =>
 
                         <!-- Mode 2: Multi-File (3-5 Photos) Upload & Auto-Stitch Area -->
                         <div id="evidence-mode-multi-pane" style="display:none; flex-direction:column; gap:8px;">
-                            <div style="display:flex; justify-content:space-between; align-items:center; background:rgba(59,130,246,0.08); border:1px solid rgba(59,130,246,0.25); border-radius:8px; padding:6px 10px;">
-                                <div style="font-size:11px; font-weight:750; color:#1e40af; display:flex; align-items:center; gap:5px;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:6px 10px;">
+                                <div style="font-size:10.5px; font-weight:700; color:#1e40af; display:flex; align-items:center; gap:5px;">
                                     <span>💡 อัปโหลดภาพแยก <strong>3 - 5 รูป</strong> (เช่น ภาพเต็มชิ้นงาน, จุด NG, ตัวอย่าง OK, ป้าย Label)</span>
                                 </div>
                                 <span id="evidence-multi-count-badge" style="font-size:9.5px; font-weight:800; background:#d97706; color:#fff; padding:2px 8px; border-radius:6px;">(อัปโหลดแล้ว 0/5 รูป)</span>
@@ -18708,6 +17863,7 @@ const commanderOptionsHtml = sortedStaffList.map(name =>
                                     <span class="evidence-composite-title">
                                         ✨ ภาพหลักฐานรวมอัตโนมัติ (Composite Preview)
                                     </span>
+                                    <!-- Action Buttons บนภาพ Preview ที่รวมเสร็จแล้ว -->
                                     <div id="evidence-composite-actions" class="evidence-composite-actions" style="display:none;">
                                         <button type="button" id="btn-zoom-composite" class="evidence-preview-btn btn-zoom" title="ขยายดูภาพใหญ่แบบเต็มจอ">
                                             <span>🔍</span> ขยายดูภาพใหญ่
@@ -18725,68 +17881,63 @@ const commanderOptionsHtml = sortedStaffList.map(name =>
                     </div>
 
                     <!-- ==========================================================
-                         หมวดหมู่ 4: หมายเหตุ (Remark - Quick Presets & Auto Summary)
+                         หมวดหมู่ 4: หมายเหตุ (Remark - Auto Expand Textarea & Quick Presets)
                          ========================================================== -->
-                    <div class="claim-section-card" style="display:flex; flex-direction:column; gap:10px;">
-                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; border-bottom:1px solid rgba(226,232,240,0.8); padding-bottom:6px;">
-                            <label style="font-size:11.5px; font-weight:850; color:#1e40af; text-transform:uppercase; display:flex; align-items:center; gap:7px; margin:0; letter-spacing:0.3px;">
-                                <span style="display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; border-radius:6px; background:rgba(16,185,129,0.15); color:#10b981; font-size:12px;">💬</span>
-                                <span>4. หมายเหตุเพิ่มเติม (REMARK)</span>
+                    <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:14px; padding:10px 12px; display:flex; flex-direction:column; gap:8px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+                            <label style="font-size:11px; font-weight:800; color:#0f172a; text-transform:uppercase; display:flex; align-items:center; gap:6px; margin:0;">
+                                💬 4. หมายเหตุเพิ่มเติม (REMARK)
                             </label>
                             <div style="display:flex; align-items:center; gap:6px;">
-                                <button type="button" id="btn-quick-lot-summary" style="display:inline-flex; align-items:center; gap:4px; font-size:10px; font-weight:800; color:#2563eb; background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:3px 8px; cursor:pointer; transition:all 0.15s ease;" title="ดึงข้อมูล Lot, OK, NG, Defect มาสร้างข้อความสรุปผลตรวจอัตโนมัติ">
-                                    <span>📦 สรุปผลตรวจ Lot อัตโนมัติ</span>
+                                <button type="button" id="btn-quick-lot-summary" style="display:inline-flex; align-items:center; gap:4px; font-size:10px; font-weight:800; color:#1d4ed8; background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:3px 8px; cursor:pointer; transition:all 0.15s ease;" title="ดึงข้อมูล Lot, OK, NG, Defect มาสร้างข้อความสรุปผลตรวจอัตโนมัติ">
+                                    <span>📦</span> สรุปผลตรวจ Lot อัตโนมัติ
                                 </button>
-                                <button type="button" id="btn-clear-remark-text" style="display:inline-flex; align-items:center; gap:3px; font-size:9.5px; font-weight:700; background:transparent; border:1px solid rgba(148,163,184,0.4); border-radius:6px; padding:2.5px 6px; cursor:pointer;" title="ล้างข้อความในช่องหมายเหตุ">
-                                    <span>🗑️ ล้าง</span>
+                                <button type="button" id="btn-clear-remark-text" style="display:inline-flex; align-items:center; gap:3px; font-size:9.5px; font-weight:700; color:#64748b; background:#fff; border:1px solid #cbd5e1; border-radius:6px; padding:2.5px 6px; cursor:pointer;" title="ล้างข้อความในช่องหมายเหตุ">
+                                    <span>🗑️</span> ล้าง
                                 </button>
                             </div>
                         </div>
 
                         <!-- Quick Remark Preset Tags / Template Buttons -->
                         <div id="remark-preset-chips-wrap" style="display:flex; flex-wrap:wrap; gap:5px;">
-                            <button type="button" class="sup-remark-chip" data-type="lot-summary" style="background:#ecfdf5; border:1px solid #a7f3d0; color:#059669; font-size:10px; font-weight:750; padding:3px 8px; border-radius:6px; cursor:pointer; display:inline-flex; align-items:center; gap:4px;" title="สร้างข้อความสรุปผลตรวจ Lot / OK / NG / อาการ">
+                            <button type="button" class="sup-remark-chip" data-type="lot-summary" style="background:#f0fdf4; border:1px solid #bbf7d0; color:#15803d; font-size:10px; font-weight:700; padding:3px 8px; border-radius:6px; cursor:pointer; display:inline-flex; align-items:center; gap:4px;" title="สร้างข้อความสรุปผลตรวจ Lot / OK / NG / อาการ">
                                 📦 สรุปผลตรวจ Lot (Auto)
                             </button>
-                            <button type="button" class="sup-remark-chip" data-preset="• Sorting 100% at Line / WIP Stock เพื่อคัดแยกชิ้นงาน" style="background:#eff6ff; border:1px solid #bfdbfe; color:#1d4ed8; font-size:10px; font-weight:750; padding:3px 8px; border-radius:6px; cursor:pointer; display:inline-flex; align-items:center; gap:4px;">
+                            <button type="button" class="sup-remark-chip" data-preset="• Sorting 100% at Line / WIP Stock เพื่อคัดแยกชิ้นงาน" style="background:#eff6ff; border:1px solid #bfdbfe; color:#1d4ed8; font-size:10px; font-weight:700; padding:3px 8px; border-radius:6px; cursor:pointer; display:inline-flex; align-items:center; gap:4px;">
                                 ⚡ Sorting 100% at Line
                             </button>
-                            <button type="button" class="sup-remark-chip" data-preset="• ประสานงาน Supplier ให้ดำเนินการวิเคราะห์หาสาเหตุ (Root Cause) และมาตรการป้องกัน" style="background:#fffbeb; border:1px solid #fde68a; color:#b45309; font-size:10px; font-weight:750; padding:3px 8px; border-radius:6px; cursor:pointer; display:inline-flex; align-items:center; gap:4px;">
+                            <button type="button" class="sup-remark-chip" data-preset="• ประสานงาน Supplier ให้ดำเนินการวิเคราะห์หาสาเหตุ (Root Cause) และมาตรการป้องกัน" style="background:#fefce8; border:1px solid #fef08a; color:#a16207; font-size:10px; font-weight:700; padding:3px 8px; border-radius:6px; cursor:pointer; display:inline-flex; align-items:center; gap:4px;">
                                 🔍 ติดตาม Root Cause
                             </button>
-                            <button type="button" class="sup-remark-chip" data-preset="• คัดแยกชิ้นงาน NG ส่งคืน Supplier เพื่อดำเนินการเคลม/เปลี่ยนชิ้นงานใหม่" style="background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:10px; font-weight:750; padding:3px 8px; border-radius:6px; cursor:pointer; display:inline-flex; align-items:center; gap:4px;">
+                            <button type="button" class="sup-remark-chip" data-preset="• คัดแยกชิ้นงาน NG ส่งคืน Supplier เพื่อดำเนินการเคลม/เปลี่ยนชิ้นงานใหม่" style="background:#fff1f2; border:1px solid #fecdd3; color:#be123c; font-size:10px; font-weight:700; padding:3px 8px; border-radius:6px; cursor:pointer; display:inline-flex; align-items:center; gap:4px;">
                                 ⚠️ คัดแยก NG ส่งคืน
                             </button>
-                            <button type="button" class="sup-remark-chip" data-preset="• ตรวจสอบสภาพชิ้นงานแล้ว สามารถใช้งานต่อได้ภายใต้การควบคุมพิเศษ (Can Use with Special Control)" style="background:#faf5ff; border:1px solid #e9d5ff; color:#7e22ce; font-size:10px; font-weight:750; padding:3px 8px; border-radius:6px; cursor:pointer; display:inline-flex; align-items:center; gap:4px;">
+                            <button type="button" class="sup-remark-chip" data-preset="• ตรวจสอบสภาพชิ้นงานแล้ว สามารถใช้งานต่อได้ภายใต้การควบคุมพิเศษ (Can Use with Special Control)" style="background:#f5f3ff; border:1px solid #ddd6fe; color:#6d28d9; font-size:10px; font-weight:700; padding:3px 8px; border-radius:6px; cursor:pointer; display:inline-flex; align-items:center; gap:4px;">
                                 ✅ ตรวจสอบแล้วใช้ได้ (Can Use)
                             </button>
-                            <button type="button" class="sup-remark-chip" data-preset="• ออกเอกสารร้องเรียนและรอรับเอกสาร 8D Report มาตรการแก้ไขจาก Supplier ภายในกำหนด" style="background:#fdf2f8; border:1px solid #fbcfe8; color:#be185d; font-size:10px; font-weight:750; padding:3px 8px; border-radius:6px; cursor:pointer; display:inline-flex; align-items:center; gap:4px;">
+                            <button type="button" class="sup-remark-chip" data-preset="• ออกเอกสารร้องเรียนและรอรับเอกสาร 8D Report มาตรการแก้ไขจาก Supplier ภายในกำหนด" style="background:#fdf2f8; border:1px solid #fbcfe8; color:#be185d; font-size:10px; font-weight:700; padding:3px 8px; border-radius:6px; cursor:pointer; display:inline-flex; align-items:center; gap:4px;">
                                 📋 รอเอกสาร 8D Report
+                            </button>
+                            <button type="button" class="sup-remark-chip" data-preset="• ติดสติกเกอร์ระบุสถานะและแยกจัดเก็บ Lot งานที่ผ่านการคัดกรองเรียบร้อยแล้ว" style="background:#f8fafc; border:1px solid #cbd5e1; color:#334155; font-size:10px; font-weight:700; padding:3px 8px; border-radius:6px; cursor:pointer; display:inline-flex; align-items:center; gap:4px;">
+                                🏷️ ติดสติกเกอร์แยก Lot
+                            </button>
+                            <button type="button" class="sup-remark-chip" data-preset="• ดำเนินการแก้ไข/Rework ชิ้นงานตามมาตรฐานที่กำหนดก่อนส่งเข้าไลน์ผลิต" style="background:#fffbeb; border:1px solid #fde68a; color:#b45309; font-size:10px; font-weight:700; padding:3px 8px; border-radius:6px; cursor:pointer; display:inline-flex; align-items:center; gap:4px;">
+                                🔧 ดำเนินการ Rework
                             </button>
                         </div>
 
                         <textarea name="remark" id="f-sup-remark-input" class="form-input" 
-                                  style="width:100%; min-height:44px; max-height:140px; font-size:11.5px; font-weight:600; padding:8px 12px; border-radius:8px; line-height:1.5; outline:none; resize:none; overflow-y:auto;" 
+                                  style="width:100%; min-height:42px; max-height:140px; font-size:11px; font-weight:600; padding:8px 12px; border:1px solid #cbd5e1; border-radius:8px; background:#fff; line-height:1.45; outline:none; resize:none; overflow-y:auto;" 
                                   placeholder="พิมพ์รายละเอียดหรือหมายเหตุเพิ่มเติม (หรือคลิกเลือกปุ่มแม่แบบด้านบน)..." 
                                   title="Remark" 
                                   aria-label="Remark"
-                                  oninput="this.style.height='44px'; this.style.height=(this.scrollHeight)+'px';">${_esc(r.remark || '')}</textarea>
+                                  oninput="this.style.height='42px'; this.style.height=(this.scrollHeight)+'px';">${_esc(r.remark || '')}</textarea>
                     </div>
 
-                    <!-- 5. Footer & Action Bar -->
-                    <div id="sup-form-footer" style="display:flex; justify-content:space-between; align-items:center; padding:10px 4px 4px 4px; border-top:1px solid rgba(226,232,240,0.6); margin-top:2px;">
-                        <div style="display:flex; align-items:center; gap:6px;">
-                            <span style="font-size:10.5px; font-weight:700; color:#64748b; display:inline-flex; align-items:center; gap:4px;">
-                                <kbd style="background:rgba(0,0,0,0.06); border:1px solid rgba(148,163,184,0.4); border-radius:4px; padding:1px 5px; font-size:9.5px; font-family:monospace;">Ctrl</kbd> + <kbd style="background:rgba(0,0,0,0.06); border:1px solid rgba(148,163,184,0.4); border-radius:4px; padding:1px 5px; font-size:9.5px; font-family:monospace;">Enter</kbd> บันทึกทันที
-                            </span>
-                        </div>
-                        <div style="display:flex; gap:10px; align-items:center;">
-                            <button type="button" onclick="this.closest('.modal-overlay').remove()" style="padding:8px 20px; border-radius:10px; border:1px solid rgba(148,163,184,0.5); background:transparent; font-weight:750; font-size:12px; cursor:pointer; transition:all 0.15s ease;" title="Cancel" aria-label="Cancel">ยกเลิก</button>
-                            <button type="submit" id="sup-form-submit-btn" style="padding:9px 30px; border-radius:10px; border:none; color:#ffffff; font-weight:900; font-size:12.5px; cursor:pointer; text-transform:uppercase; letter-spacing:0.04em; display:inline-flex; align-items:center; gap:6px;" title="Save Report" aria-label="Save Report">
-                                <span>💾</span>
-                                <span>บันทึกรายงาน</span>
-                            </button>
-                        </div>
+                    <!-- ปุ่มดำเนินการ -->
+                    <div style="display:flex; gap:10px; justify-content:flex-end; padding-top:8px; border-top:1px solid #f1f5f9; margin-top:2px;">
+                        <button type="button" onclick="this.closest('.modal-overlay').remove()" style="padding:8px 20px; border-radius:10px; border:1px solid #cbd5e1; background:#fff; font-weight:700; color:#64748b; font-size:12px; cursor:pointer;" title="Cancel" aria-label="Cancel">ยกเลิก</button>
+                        <button type="submit" id="sup-form-submit-btn" style="padding:8px 28px; border-radius:10px; border:none; background:linear-gradient(135deg,#1e293b,#2563eb); color:#fff; font-weight:900; font-size:12px; cursor:pointer; text-transform:uppercase; letter-spacing:0.04em;" title="Save Report" aria-label="Save Report">บันทึกรายงาน</button>
                     </div>
                 </form>
             </div>`;
@@ -19043,110 +18194,6 @@ const commanderOptionsHtml = sortedStaffList.map(name =>
         modal._syncProblemSentence = syncProblemSentence;
         modal._handleReportChange = handleReportChange;
         modal._toggleRpFieldsVisibility = toggleRpFieldsVisibility;
-
-        // Minimal Typing & Gimmick Methods attached to modal
-        modal._quickFillPart = function(pNo, pName, supp, cat) {
-            const pNoInput = modal.querySelector('#prob-partno');
-            const pNameInput = modal.querySelector('#prob-part');
-            const suppInput = modal.querySelector('#prob-supplier');
-            const catInput = modal.querySelector('#f-sup-part-cat');
-            if (pNoInput) pNoInput.value = pNo;
-            if (pNameInput) pNameInput.value = pName;
-            if (suppInput && supp) suppInput.value = supp;
-            if (catInput && cat) catInput.value = cat;
-            handleSmartPartLookup('partno');
-            if (typeof updateSupportFormValidation === 'function') updateSupportFormValidation();
-        };
-
-        modal._quickSetField = function(fieldId, val) {
-            const el = modal.querySelector('#' + fieldId);
-            if (el) {
-                el.value = val;
-                el.dispatchEvent(new Event('input', { bubbles: true }));
-                el.dispatchEvent(new Event('change', { bubbles: true }));
-                syncProblemSentence();
-                if (typeof updateSupportFormValidation === 'function') updateSupportFormValidation();
-            }
-        };
-
-        modal._quickAdjustQty = function(fieldId, delta) {
-            const el = modal.querySelector('#' + fieldId);
-            if (!el) return;
-            let cur = parseInt(el.value, 10);
-            if (isNaN(cur) || cur < 0) cur = 0;
-            if (delta === 'clear') {
-                el.value = '';
-            } else if (delta === 'all_lot') {
-                const lotEl = modal.querySelector('#f-sup-lot');
-                el.value = lotEl ? (lotEl.value || 0) : 0;
-            } else if (delta === 'zero') {
-                el.value = 0;
-            } else {
-                el.value = Math.max(0, cur + delta);
-            }
-            WapSupportLogs.calcNG();
-            syncProblemSentence();
-            if (typeof updateSupportFormValidation === 'function') updateSupportFormValidation();
-        };
-
-        modal._copyProblemSentence = function() {
-            const textEl = modal.querySelector('#prob-preview-text');
-            const txt = textEl ? textEl.textContent.trim() : '';
-            if (!txt) return;
-
-            const indicateSuccess = () => {
-                const btn = modal.querySelector('#btn-copy-problem-sentence');
-                if (btn) {
-                    const prev = btn.innerHTML;
-                    btn.innerHTML = '<span>✓ คัดลอกแล้ว</span>';
-                    btn.style.color = '#10b981';
-                    setTimeout(() => { btn.innerHTML = prev; btn.style.color = ''; }, 1600);
-                }
-            };
-
-            if (navigator.clipboard && navigator.clipboard.writeText) {
-                navigator.clipboard.writeText(txt).then(indicateSuccess).catch(() => {
-                    // Fallback to textarea copy
-                    try {
-                        const ta = document.createElement('textarea');
-                        ta.value = txt;
-                        ta.style.position = 'fixed';
-                        ta.style.opacity = '0';
-                        document.body.appendChild(ta);
-                        ta.focus();
-                        ta.select();
-                        document.execCommand('copy');
-                        document.body.removeChild(ta);
-                        indicateSuccess();
-                    } catch (_) {}
-                });
-            } else {
-                try {
-                    const ta = document.createElement('textarea');
-                    ta.value = txt;
-                    ta.style.position = 'fixed';
-                    ta.style.opacity = '0';
-                    document.body.appendChild(ta);
-                    ta.focus();
-                    ta.select();
-                    document.execCommand('copy');
-                    document.body.removeChild(ta);
-                    indicateSuccess();
-                } catch (_) {}
-            }
-        };
-
-        // Hotkey Ctrl+Enter to save immediately
-        modal.addEventListener('keydown', (e) => {
-            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                e.preventDefault();
-                const form = modal.querySelector('#sup-form');
-                if (form) {
-                    if (typeof form.requestSubmit === 'function') form.requestSubmit();
-                    else form.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
-                }
-            }
-        });
 
         ['prob-user', 'prob-supplier', 'prob-defect', 'prob-part', 'prob-partno', 'f-sup-report', 'f-sup-lot', 'f-sup-ok', 'f-sup-ng', 'f-sup-po', 'f-sup-inv'].forEach(fieldId => {
             const el = modal.querySelector('#' + fieldId);
@@ -19468,252 +18515,149 @@ const commanderOptionsHtml = sortedStaffList.map(name =>
             return canvas.toDataURL('image/jpeg', 0.98);
         }
 
-        // --- ฟังก์ชันจัดการลากและวางสลับตำแหน่งรูปภาพ (Drag & Drop Reordering) ---
-        let draggedImageIdx = null;
+        // --- ฟังก์ชันช่วยเหลือสำหรับสลับตำแหน่ง Array ---
+const moveImage = (fromIndex, toIndex) => {
+    if (toIndex < 0 || toIndex >= multiImages.length) return;
+    const temp = multiImages[fromIndex];
+    multiImages[fromIndex] = multiImages[toIndex];
+    multiImages[toIndex] = temp;
+    handleMultiImagesChange(); // เรียกฟังก์ชันเดิมของคุณเพื่อ Update ภาพรวม
+};
 
-        const reorderMultiImages = async (fromIndex, toIndex) => {
-            if (fromIndex === null || toIndex === null || fromIndex === toIndex) return;
-            if (fromIndex < 0 || fromIndex >= multiImages.length || toIndex < 0 || toIndex >= multiImages.length) return;
+const renderMultiGrid = () => {
+    if (!multiGrid) return;
+    multiGrid.innerHTML = '';
+
+    // 1. วาดรายการรูปภาพที่มีอยู่
+    multiImages.forEach((imgData, idx) => {
+        const card = document.createElement('div');
+        card.className = 'evidence-thumb-card';
+        card.style.cssText = 'position:relative; aspect-ratio:4/3; width:100%; border-radius:10px; overflow:hidden; border:1.5px solid #cbd5e1; box-shadow:0 2px 6px rgba(0,0,0,0.06); background:#0f172a; box-sizing:border-box;';
+        
+        card.innerHTML = `
+            <img src="${imgData}" style="width:100%; height:100%; object-fit:cover; display:block; cursor:pointer;" alt="Evidence ${idx + 1}" title="คลิกเพื่อดูภาพขนาดเต็ม" />
             
-            // สลับตำแหน่งใน Array โดยใช้ splice
-            const [moved] = multiImages.splice(fromIndex, 1);
-            multiImages.splice(toIndex, 0, moved);
-            
-            await handleMultiImagesChange();
-            if (typeof toast === 'function') {
-                toast(`✨ จัดเรียงรูปภาพเป็น ลำดับที่ ${toIndex + 1} เรียบร้อยแล้ว`, 'info');
-            }
-        };
+            <!-- ป้ายกำกับลำดับภาพ (มุมบนซ้าย ขนาดกะทัดรัด) -->
+            <span style="position:absolute; top:4px; left:4px; background:rgba(15,23,42,0.78); backdrop-filter:blur(4px); color:#f8fafc; padding:1.5px 5.5px; border-radius:4px; font-size:8.5px; font-weight:800; z-index:2; pointer-events:none; border:1px solid rgba(255,255,255,0.15); box-shadow:0 1px 3px rgba(0,0,0,0.3);">รูปที่ ${idx + 1}</span>
 
-        const renderMultiGrid = () => {
-            if (!multiGrid) return;
-            multiGrid.innerHTML = '';
+            <!-- แถบเครื่องมือจัดการภาพด้านล่าง (เรียงสวยงาม ย่อขนาดกะทัดรัด ไม่บดบังรูป) -->
+            <div style="position:absolute; bottom:0; left:0; right:0; padding:4px 5px; background:linear-gradient(to top, rgba(15,23,42,0.92) 0%, rgba(15,23,42,0.72) 75%, transparent 100%); display:flex; align-items:center; justify-content:space-between; gap:3px; z-index:3; box-sizing:border-box;">
+                <!-- กลุ่มปุ่มเลื่อนลำดับภาพ (ซ้าย) -->
+                <div style="display:flex; align-items:center; gap:2.5px;">
+                    <button type="button" class="btn-move-left" title="เลื่อนไปข้างหน้า (ซ้าย)" 
+                        style="width:20px; height:20px; border-radius:4px; border:none; background:rgba(37, 99, 235, 0.9); color:white; font-size:9px; cursor:pointer; display:${idx === 0 ? 'none' : 'flex'}; align-items:center; justify-content:center; padding:0; box-shadow:0 1px 2px rgba(0,0,0,0.3);">◀</button>
+                    <button type="button" class="btn-move-right" title="เลื่อนไปข้างหลัง (ขวา)" 
+                        style="width:20px; height:20px; border-radius:4px; border:none; background:rgba(37, 99, 235, 0.9); color:white; font-size:9px; cursor:pointer; display:${idx === multiImages.length - 1 ? 'none' : 'flex'}; align-items:center; justify-content:center; padding:0; box-shadow:0 1px 2px rgba(0,0,0,0.3);">▶</button>
+                </div>
 
-            // 1. วาดรายการรูปภาพที่มีอยู่ พร้อมระบบ Drag & Drop
-            multiImages.forEach((imgData, idx) => {
-                const card = document.createElement('div');
-                card.className = 'evidence-thumb-card';
-                card.setAttribute('draggable', 'true');
-                card.setAttribute('data-index', String(idx));
-                card.style.cssText = 'position:relative; aspect-ratio:4/3; width:100%; border-radius:10px; overflow:hidden; border:1.5px solid #cbd5e1; box-shadow:0 2px 6px rgba(0,0,0,0.06); background:#0f172a; box-sizing:border-box; cursor:grab;';
-                
-                card.innerHTML = `
-                    <img src="${imgData}" draggable="false" style="width:100%; height:100%; object-fit:cover; display:block; cursor:pointer;" alt="Evidence ${idx + 1}" title="คลิกเพื่อดูภาพขนาดเต็ม / ลากเพื่อจัดเรียงลำดับ" />
-                    
-                    <!-- ป้ายกำกับลำดับภาพ + ไอคอนจับลาก (Grip Handle) -->
-                    <div class="evidence-drag-handle" style="position:absolute; top:4px; left:4px; z-index:2; cursor:grab;" title="ลากเพื่อสลับลำดับภาพ (Drag & Drop to reorder)">
-                        <span style="font-size:11px; opacity:0.85; line-height:1; user-select:none;">⠿</span>
-                        <span style="user-select:none;">รูปที่ ${idx + 1}</span>
-                    </div>
+                <!-- กลุ่มปุ่มจัดการภาพ: แก้ไข, หมุน, ลบ (ขวา) -->
+                <div style="display:flex; align-items:center; gap:2.5px;">
+                    <button type="button" class="evidence-thumb-edit-btn" title="แก้ไข / วาดมาร์กจุดบกพร่องรูปนี้" 
+                        style="width:20px; height:20px; border-radius:4px; border:none; background:#10b981; color:white; font-size:9.5px; cursor:pointer; display:flex; align-items:center; justify-content:center; padding:0; box-shadow:0 1px 2px rgba(0,0,0,0.3);">✏️</button>
+                    <button type="button" class="evidence-thumb-rotate-btn" title="หมุนรูป 90°" 
+                        style="width:20px; height:20px; border-radius:4px; border:none; background:rgba(71, 85, 105, 0.9); color:white; font-size:10px; cursor:pointer; display:flex; align-items:center; justify-content:center; padding:0; box-shadow:0 1px 2px rgba(0,0,0,0.3);">↻</button>
+                    <button type="button" class="evidence-thumb-delete-btn" title="ลบรูปภาพนี้" 
+                        style="width:20px; height:20px; border-radius:4px; border:none; background:rgba(239, 68, 68, 0.95); color:white; font-size:9.5px; cursor:pointer; display:flex; align-items:center; justify-content:center; padding:0; box-shadow:0 1px 2px rgba(0,0,0,0.3);">✕</button>
+                </div>
+            </div>
+        `;
 
-                    <!-- แถบเครื่องมือจัดการภาพด้านล่าง: แก้ไข, หมุน, ลบ -->
-                    <div style="position:absolute; bottom:0; left:0; right:0; padding:4px 6px; background:linear-gradient(to top, rgba(15,23,42,0.92) 0%, rgba(15,23,42,0.7) 70%, transparent 100%); display:flex; align-items:center; justify-content:flex-end; gap:3.5px; z-index:3; box-sizing:border-box;">
-                        <button type="button" class="evidence-thumb-edit-btn" draggable="false" title="แก้ไข / วาดมาร์กจุดบกพร่องรูปนี้" 
-                            style="width:22px; height:22px; border-radius:5px; border:none; background:#10b981; color:white; font-size:10px; cursor:pointer; display:flex; align-items:center; justify-content:center; padding:0; box-shadow:0 1px 3px rgba(0,0,0,0.3); transition:transform 0.15s ease;">✏️</button>
-                        <button type="button" class="evidence-thumb-rotate-btn" draggable="false" title="หมุนรูป 90°" 
-                            style="width:22px; height:22px; border-radius:5px; border:none; background:rgba(71, 85, 105, 0.9); color:white; font-size:11px; cursor:pointer; display:flex; align-items:center; justify-content:center; padding:0; box-shadow:0 1px 3px rgba(0,0,0,0.3); transition:transform 0.15s ease;">↻</button>
-                        <button type="button" class="evidence-thumb-delete-btn" draggable="false" title="ลบรูปภาพนี้" 
-                            style="width:22px; height:22px; border-radius:5px; border:none; background:rgba(239, 68, 68, 0.95); color:white; font-size:10px; cursor:pointer; display:flex; align-items:center; justify-content:center; padding:0; box-shadow:0 1px 3px rgba(0,0,0,0.3); transition:transform 0.15s ease;">✕</button>
-                    </div>
-                `;
-
-                // --- คลิกรูปเพื่อดูภาพขนาดเต็ม (Lightbox) โดยไม่ตีกับการลาก ---
-                const imgEl = card.querySelector('img');
-                let isDraggingNow = false;
-                card.addEventListener('mousedown', () => { isDraggingNow = false; });
-                card.addEventListener('mousemove', () => { isDraggingNow = true; });
-                if (imgEl) {
-                    imgEl.onclick = (e) => {
-                        if (!isDraggingNow && typeof window.openLightbox === 'function') {
-                            window.openLightbox(multiImages[idx]);
-                        }
-                    };
+        // --- เพิ่ม Event คลิกรูปเพื่อดูภาพขนาดเต็ม (Lightbox) ---
+        const imgEl = card.querySelector('img');
+        if (imgEl) {
+            imgEl.onclick = () => {
+                if (typeof window.openLightbox === 'function') {
+                    window.openLightbox(multiImages[idx]);
                 }
+            };
+        }
 
-                // --- 🖱️ HTML5 Drag & Drop Events สำหรับ Desktop ---
-                card.addEventListener('dragstart', (e) => {
-                    draggedImageIdx = idx;
-                    card.classList.add('is-dragging');
-                    if (e.dataTransfer) {
-                        e.dataTransfer.effectAllowed = 'move';
-                        e.dataTransfer.setData('text/plain', String(idx));
-                    }
-                });
+        // --- เพิ่ม Event ลำดับภาพ ---
+        const moveLeft = card.querySelector('.btn-move-left');
+        if (moveLeft) moveLeft.onclick = (e) => { e.stopPropagation(); moveImage(idx, idx - 1); };
 
-                card.addEventListener('dragover', (e) => {
-                    e.preventDefault();
-                    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-                    if (draggedImageIdx !== null && draggedImageIdx !== idx) {
-                        card.classList.add('drag-over');
-                    }
-                });
+        const moveRight = card.querySelector('.btn-move-right');
+        if (moveRight) moveRight.onclick = (e) => { e.stopPropagation(); moveImage(idx, idx + 1); };
 
-                card.addEventListener('dragleave', (e) => {
-                    if (!card.contains(e.relatedTarget)) {
-                        card.classList.remove('drag-over');
-                    }
-                });
-
-                card.addEventListener('drop', async (e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    multiGrid.querySelectorAll('.evidence-thumb-card').forEach(c => {
-                        c.classList.remove('is-dragging', 'drag-over');
-                    });
-                    
-                    let fromIdx = draggedImageIdx;
-                    if (fromIdx === null && e.dataTransfer) {
-                        const parsed = parseInt(e.dataTransfer.getData('text/plain'), 10);
-                        if (!isNaN(parsed)) fromIdx = parsed;
-                    }
-                    
-                    if (fromIdx !== null && fromIdx !== idx) {
-                        await reorderMultiImages(fromIdx, idx);
-                    }
-                    draggedImageIdx = null;
-                });
-
-                card.addEventListener('dragend', () => {
-                    draggedImageIdx = null;
-                    multiGrid.querySelectorAll('.evidence-thumb-card').forEach(c => {
-                        c.classList.remove('is-dragging', 'drag-over');
-                    });
-                });
-
-                // --- 📱 Touch Events สำหรับ Mobile / Tablet ---
-                let touchStartX = 0;
-                let touchStartY = 0;
-                let isTouchDragging = false;
-                let currentTouchTarget = null;
-
-                card.addEventListener('touchstart', (e) => {
-                    if (e.target.closest('button')) return;
-                    const touch = e.touches[0];
-                    touchStartX = touch.clientX;
-                    touchStartY = touch.clientY;
-                    isTouchDragging = false;
-                }, { passive: true });
-
-                card.addEventListener('touchmove', (e) => {
-                    if (e.target.closest('button')) return;
-                    const touch = e.touches[0];
-                    const dx = touch.clientX - touchStartX;
-                    const dy = touch.clientY - touchStartY;
-                    
-                    if (!isTouchDragging && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
-                        isTouchDragging = true;
-                        card.classList.add('is-dragging');
-                    }
-
-                    if (isTouchDragging) {
-                        e.preventDefault();
-                        const elemBelow = document.elementFromPoint(touch.clientX, touch.clientY);
-                        const targetCard = elemBelow ? elemBelow.closest('.evidence-thumb-card') : null;
-                        
-                        multiGrid.querySelectorAll('.evidence-thumb-card').forEach(c => {
-                            if (c !== card && c === targetCard) {
-                                c.classList.add('drag-over');
-                            } else {
-                                c.classList.remove('drag-over');
-                            }
-                        });
-                        currentTouchTarget = targetCard;
-                    }
-                }, { passive: false });
-
-                card.addEventListener('touchend', async (e) => {
-                    if (isTouchDragging && currentTouchTarget && currentTouchTarget !== card) {
-                        const toIdx = parseInt(currentTouchTarget.getAttribute('data-index'), 10);
-                        if (!isNaN(toIdx) && toIdx !== idx) {
-                            await reorderMultiImages(idx, toIdx);
-                        }
-                    }
-                    multiGrid.querySelectorAll('.evidence-thumb-card').forEach(c => {
-                        c.classList.remove('is-dragging', 'drag-over');
-                    });
-                    isTouchDragging = false;
-                    currentTouchTarget = null;
-                });
-
-                // --- เพิ่ม Event ปุ่มแก้ไขรูปภาพ (Defect Annotator) ---
-                const editBtn = card.querySelector('.evidence-thumb-edit-btn');
-                if (editBtn) {
-                    editBtn.onclick = (e) => {
-                        e.stopPropagation();
-                        if (typeof window.openEvidenceImageAnnotator === 'function') {
-                            window.openEvidenceImageAnnotator(multiImages[idx], async (annotatedImage) => {
-                                multiImages[idx] = annotatedImage;
-                                await handleMultiImagesChange();
-                                toast(`🎨 แก้ไขและบันทึกรูปที่ ${idx + 1} เรียบร้อยแล้ว`, 'success');
-                            });
-                        } else {
-                            toast('⚠️ ไม่พบเครื่องมือแก้ไขรูปภาพ', 'warning');
-                        }
-                    };
-                }
-
-                // --- Event หมุนภาพ 90° ---
-                const rotBtn = card.querySelector('.evidence-thumb-rotate-btn');
-                if (rotBtn) {
-                    rotBtn.onclick = async (e) => {
-                        e.stopPropagation();
-                        rotBtn.textContent = '⏳';
-                        const rotated = await rotateImageDataUrl(multiImages[idx]);
-                        multiImages[idx] = rotated;
+        // --- เพิ่ม Event ปุ่มแก้ไขรูปภาพ (เปิด Defect Annotator สำหรับรูปนี้โดยเฉพาะ) ---
+        const editBtn = card.querySelector('.evidence-thumb-edit-btn');
+        if (editBtn) {
+            editBtn.onclick = (e) => {
+                e.stopPropagation();
+                if (typeof window.openEvidenceImageAnnotator === 'function') {
+                    window.openEvidenceImageAnnotator(multiImages[idx], async (annotatedImage) => {
+                        multiImages[idx] = annotatedImage;
                         await handleMultiImagesChange();
-                        toast(`🔄 หมุนรูปที่ ${idx + 1} เรียบร้อยแล้ว`, 'info');
-                    };
-                }
-
-                // --- Event ลบภาพ ---
-                const delBtn = card.querySelector('.evidence-thumb-delete-btn');
-                if (delBtn) {
-                    delBtn.onclick = async (e) => {
-                        e.stopPropagation();
-                        multiImages.splice(idx, 1);
-                        await handleMultiImagesChange();
-                        toast(`🗑️ ลบรูปภาพที่ ${idx + 1} เรียบร้อย`, 'info');
-                    };
-                }
-
-                multiGrid.appendChild(card);
-            });
-
-            // 2. ช่องกดเพิ่มรูปภาพ
-            if (multiImages.length < 5) {
-                const addSlot = document.createElement('div');
-                addSlot.className = 'evidence-add-slot';
-                addSlot.style.cssText = 'position:relative; aspect-ratio:4/3; width:100%; border-radius:12px; overflow:hidden; border:2px dashed #93c5fd; background:#f8fafc; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; cursor:pointer; color:#2563eb; transition:all 0.2s ease; box-sizing:border-box; padding:6px;';
-                addSlot.innerHTML = `
-                    <svg width="22" height="22" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" style="margin-bottom:3px; color:#2563eb;">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/>
-                    </svg>
-                    <span style="font-size:10.5px; font-weight:800; color:#1e40af; line-height:1.2;">+ เพิ่มรูปภาพ</span>
-                    <span style="font-size:8.5px; color:#64748b; margin-top:2px;">(อัปโหลดแล้ว ${multiImages.length}/5 รูป)</span>
-                `;
-                addSlot.onclick = () => {
-                    if (imgMultiInput) {
-                        imgMultiInput.value = '';
-                        imgMultiInput.click();
-                    }
-                };
-                multiGrid.appendChild(addSlot);
-            }
-
-            // อัปเดต Badge จำนวนภาพ
-            if (multiCountBadge) {
-                if (multiImages.length >= 3 && multiImages.length <= 5) {
-                    multiCountBadge.textContent = `✔ (อัปโหลดแล้ว ${multiImages.length}/5 รูป - ครบเกณฑ์)`;
-                    multiCountBadge.style.background = '#059669';
-                } else if (multiImages.length === 0) {
-                    multiCountBadge.textContent = `(อัปโหลดแล้ว 0/5 รูป)`;
-                    multiCountBadge.style.background = '#d97706';
+                        toast(`🎨 แก้ไขและบันทึกรูปที่ ${idx + 1} เรียบร้อยแล้ว`, 'success');
+                    });
                 } else {
-                    multiCountBadge.textContent = `⚠️ (อัปโหลดแล้ว ${multiImages.length}/5 รูป - ต้องการ 3-5 รูป)`;
-                    multiCountBadge.style.background = '#d97706';
+                    toast('⚠️ ไม่พบเครื่องมือแก้ไขรูปภาพ', 'warning');
                 }
+            };
+        }
+
+        // --- Event หมุนภาพ ---
+        const rotBtn = card.querySelector('.evidence-thumb-rotate-btn');
+        if (rotBtn) {
+            rotBtn.onclick = async (e) => {
+                e.stopPropagation();
+                rotBtn.textContent = '⏳';
+                const rotated = await rotateImageDataUrl(multiImages[idx]);
+                multiImages[idx] = rotated;
+                await handleMultiImagesChange();
+                toast(`🔄 หมุนรูปที่ ${idx + 1} เรียบร้อยแล้ว`, 'info');
+            };
+        }
+
+        // --- Event ลบภาพ ---
+        const delBtn = card.querySelector('.evidence-thumb-delete-btn');
+        if (delBtn) {
+            delBtn.onclick = async (e) => {
+                e.stopPropagation();
+                multiImages.splice(idx, 1);
+                await handleMultiImagesChange();
+                toast(`🗑️ ลบรูปภาพที่ ${idx + 1} เรียบร้อย`, 'info');
+            };
+        }
+
+        multiGrid.appendChild(card);
+    });
+
+    // 2. ช่องกดเพิ่มรูปภาพ
+    if (multiImages.length < 5) {
+        const addSlot = document.createElement('div');
+        addSlot.className = 'evidence-add-slot';
+        addSlot.style.cssText = 'position:relative; aspect-ratio:4/3; width:100%; border-radius:12px; overflow:hidden; border:2px dashed #93c5fd; background:#f8fafc; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; cursor:pointer; color:#2563eb; transition:all 0.2s ease; box-sizing:border-box; padding:6px;';
+        addSlot.innerHTML = `
+            <svg width="22" height="22" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" style="margin-bottom:3px; color:#2563eb;">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/>
+            </svg>
+            <span style="font-size:10.5px; font-weight:800; color:#1e40af; line-height:1.2;">+ เพิ่มรูปภาพ</span>
+            <span style="font-size:8.5px; color:#64748b; margin-top:2px;">(อัปโหลดแล้ว ${multiImages.length}/5 รูป)</span>
+        `;
+        addSlot.onclick = () => {
+            if (imgMultiInput) {
+                imgMultiInput.value = '';
+                imgMultiInput.click();
             }
         };
+        multiGrid.appendChild(addSlot);
+    }
+
+    // อัปเดต Badge จำนวนภาพ
+    if (multiCountBadge) {
+        if (multiImages.length >= 3 && multiImages.length <= 5) {
+            multiCountBadge.textContent = `✔ (อัปโหลดแล้ว ${multiImages.length}/5 รูป - ครบเกณฑ์)`;
+            multiCountBadge.style.background = '#059669';
+        } else if (multiImages.length === 0) {
+            multiCountBadge.textContent = `(อัปโหลดแล้ว 0/5 รูป)`;
+            multiCountBadge.style.background = '#d97706';
+        } else {
+            multiCountBadge.textContent = `⚠️ (อัปโหลดแล้ว ${multiImages.length}/5 รูป - ต้องการ 3-5 รูป)`;
+            multiCountBadge.style.background = '#d97706';
+        }
+    }
+};
 /**
  * ฟังก์ชันสลับตำแหน่งภาพใน Array
  * @param {number} index - ตำแหน่งปัจจุบันของภาพ
@@ -20079,9 +19023,8 @@ function moveImageInArray(index, direction) {
             } else if (savedRaw) {
                 offlineBanner.style.display = 'flex';
                 offlineBanner.style.background = isDark ? 'rgba(30, 58, 138, 0.35)' : '#eff6ff';
-                offlineBanner.style.border = isDark ? '1px solid rgba(56, 189, 248, 0.35)' : '1px solid #bfdbfe';
+                offlineBanner.style.border = isDark ? '1px solid #1d4ed8' : '1px solid #bfdbfe';
                 offlineBanner.style.color = isDark ? '#93c5fd' : '#1e40af';
-                offlineBanner.style.boxShadow = isDark ? '0 4px 14px rgba(0,0,0,0.35)' : '0 2px 8px rgba(37,99,235,0.08)';
                 if (offlineIcon) offlineIcon.textContent = '💾';
 
                 let timeStr = 'ก่อนหน้า';
@@ -20090,15 +19033,11 @@ function moveImageInArray(index, direction) {
                     if (d.savedAt) timeStr = d.savedAt;
                 } catch(e){}
 
-                if (offlineText) offlineText.innerHTML = `<span style="font-weight:800;">พบแบบร่างออฟไลน์ที่ถูกบันทึกไว้</span> <span style="opacity:0.75; font-weight:600; font-size:11px;">(บันทึกเมื่อ ${timeStr})</span>`;
+                if (offlineText) offlineText.innerHTML = `<strong>พบแบบร่างออฟไลน์ที่ถูกบันทึกไว้:</strong> (บันทึกเมื่อ ${timeStr})`;
                 if (offlineActions) {
                     offlineActions.innerHTML = `
-                        <button type="button" id="btn-restore-draft" style="background:linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%); color:#ffffff; border:none; padding:4px 12px; border-radius:8px; font-size:11px; font-weight:800; cursor:pointer; box-shadow:0 2px 6px rgba(37,99,235,0.25); display:inline-flex; align-items:center; gap:4px; transition:all 0.15s ease;">
-                            <span>📥</span> เรียกคืนข้อมูล
-                        </button>
-                        <button type="button" id="btn-discard-draft" style="background:transparent; color:${isDark ? '#cbd5e1' : '#64748b'}; border:1px solid ${isDark ? 'rgba(148,163,184,0.35)' : '#cbd5e1'}; padding:4px 10px; border-radius:8px; font-size:11px; font-weight:700; cursor:pointer; transition:all 0.15s ease;">
-                            ลบแบบร่าง
-                        </button>
+                        <button type="button" id="btn-restore-draft" style="background:#2563eb; color:#fff; border:none; padding:3px 10px; border-radius:6px; font-size:10px; font-weight:800; cursor:pointer; transition:background 0.2s;">เรียกคืนข้อมูล</button>
+                        <button type="button" id="btn-discard-draft" style="background:transparent; color:${isDark ? '#cbd5e1' : '#64748b'}; border:1px solid ${isDark ? '#475569' : '#cbd5e1'}; padding:3px 8px; border-radius:6px; font-size:10px; font-weight:700; cursor:pointer;">ลบแบบร่าง</button>
                     `;
 
                     const restoreBtn = offlineActions.querySelector('#btn-restore-draft');
@@ -20852,9 +19791,6 @@ function _openViewModal(id) {
                 ? `
                 <div style="width:100%; border:1px solid ${theme.imgBorder}; border-radius:10px; overflow:hidden; margin-bottom:14px; box-shadow:0 6px 20px rgba(0,0,0,0.35); background:${theme.imgBg};">
                     <img src="${escapeHtml(typeof formatImageUrl === 'function' ? formatImageUrl(item.imageUrl) : item.imageUrl)}" 
-                        loading="lazy"
-                        decoding="async"
-                        referrerpolicy="no-referrer"
                         onerror="handleImgError(this)"
                         onclick="WapSupportLogs._openLightbox(this.getAttribute('data-img-url'))"
                         data-img-url="${escapeHtml(item.imageUrl)}"
@@ -21063,7 +19999,7 @@ function _openViewModal(id) {
                     </div>
                 </div>
                 <div class="lightbox-img-wrapper" style="overflow:auto; max-height:82vh; text-align:center;">
-                    <img src="${escapeHtml(safeUrl)}" referrerpolicy="no-referrer" onerror="handleImgError(this)" id="lb-main-image" class="lightbox-img" alt="Evidence Photo Full Screen" title="รูปภาพหลักฐานขนาดเต็ม" style="transition:transform 0.15s ease; cursor:grab; transform-origin:center center;">
+                    <img src="${escapeHtml(safeUrl)}" onerror="handleImgError(this)" id="lb-main-image" class="lightbox-img" alt="Evidence Photo Full Screen" title="รูปภาพหลักฐานขนาดเต็ม" style="transition:transform 0.15s ease; cursor:grab; transform-origin:center center;">
                 </div>
                 <div style="text-align:center; color:white; margin-top:8px;">
                     <p style="font-size:12px; font-weight:800; text-transform:uppercase; letter-spacing:0.1em; opacity:0.9; margin:0;">Case Image Preview (Full Screen HD)</p>
@@ -21134,33 +20070,13 @@ function _openViewModal(id) {
         applyDateFilter();
     }
 
-    function resetFilter() {
-        _filter = 'ALL';
-        _search = '';
-        if ($.filterGrp) {
-            $.filterGrp.querySelectorAll('.f-btn').forEach(p => {
-                if (p.getAttribute('data-filter') === 'ALL') {
-                    p.classList.add('active');
-                } else {
-                    p.classList.remove('active');
-                }
-            });
-        }
-        if ($.search) {
-            $.search.value = '';
-            const clearBtn = document.getElementById('clearSupportSearchBtn');
-            if (clearBtn) clearBtn.classList.add('hidden');
-        }
-        applyDateFilter();
-    }
-
     function destroy() {
         _alive = false;
         if ($.tbody) $.tbody.innerHTML = '';
     }
 
 return {
-        init, destroy, applyDateFilter, setSearch, resetFilter,
+        init, destroy, applyDateFilter, setSearch,
         _openViewModal,
         _openFormModal,
         _confirmDelete,
@@ -21168,7 +20084,6 @@ return {
         showPartAC,  
         selectPartAC,  
         calcNG,
-        getRecords: () => _records,
         getFilteredRecords: () => _filtered
     };
 
@@ -22474,15 +21389,14 @@ function renderRadar() {
                 type: 'bar',
                 height: 310,
                 toolbar: { show: false },
-                parentHeightOffset: 0,
-                animations: { enabled: true, easing: 'easeinout', speed: 800 }
+                parentHeightOffset: 0
             },
             plotOptions: {
                 bar: {
-                    borderRadius: 8,
+                    borderRadius: 6,
                     horizontal: true,
                     distributed: true,
-                    barHeight: '65%',
+                    barHeight: '62%',
                     dataLabels: { position: 'top' }
                 }
             },
@@ -22490,7 +21404,7 @@ function renderRadar() {
             dataLabels: {
                 enabled: true,
                 textAnchor: 'start',
-                style: { colors: ['#ffffff'], fontSize: '10px', fontWeight: '900', fontFamily: 'Inter, Sarabun, sans-serif' },
+                style: { colors: ['#ffffff'], fontSize: '10px', fontWeight: '900' },
                 formatter: (val) => val + "%",
                 offsetX: 6
             },
@@ -22503,7 +21417,7 @@ function renderRadar() {
             yaxis: {
                 labels: {
                     maxWidth: 150,
-                    style: { colors: isDark ? '#cbd5e1' : '#334155', fontSize: '9.5px', fontWeight: '800', fontFamily: 'Inter, Sarabun, sans-serif' },
+                    style: { colors: isDark ? '#cbd5e1' : '#334155', fontSize: '9px', fontWeight: '800' },
                     formatter: function(val) {
                         if (!val) return '';
                         return val.length > 20 ? val.substring(0, 18) + '…' : val;
@@ -22513,36 +21427,10 @@ function renderRadar() {
             grid: {
                 borderColor: isDark ? '#1e293b' : '#f1f5f9',
                 strokeDashArray: 3,
-                padding: { left: 10, right: 15, top: 5, bottom: 5 }
+                padding: { left: 10, right: 15 }
             },
             legend: { show: false },
-            tooltip: {
-                enabled: true,
-                followCursor: true,
-                theme: isDark ? 'dark' : 'light',
-                custom: function({ series, seriesIndex, dataPointIndex }) {
-                    const skillName = categories[dataPointIndex] || 'Skill';
-                    const val = series[seriesIndex][dataPointIndex] || 0;
-                    const color = colors[dataPointIndex] || '#3b82f6';
-                    let tierText = 'Basic Level (พื้นฐาน)';
-                    if (val >= 80) tierText = 'Expert (ชำนาญการพิเศษ)';
-                    else if (val >= 60) tierText = 'Advanced (ชำนาญการ)';
-                    else if (val >= 40) tierText = 'Intermediate (ปานกลาง)';
-                    
-                    return `
-                        <div class="sj-custom-tooltip">
-                            <div class="sj-tt-header" style="color:${color};">⚡ Skill Proficiency Matrix</div>
-                            <div class="sj-tt-row">
-                                <div class="sj-tt-label">
-                                    <span class="sj-tt-dot" style="background-color:${color}; box-shadow: 0 0 8px ${color}88;"></span>
-                                    <span>${skillName}</span>
-                                </div>
-                                <div class="sj-tt-val">${val}% <small style="display:block; font-size:9px; color:${color}; font-weight:800;">${tierText}</small></div>
-                            </div>
-                        </div>
-                    `;
-                }
-            }
+            tooltip: { theme: isDark ? 'dark' : 'light', y: { formatter: (val) => val + "%" } }
         };
 
         _charts.bar = new ApexCharts(chartEl, options);
@@ -23507,57 +22395,44 @@ function renderCharts() {
     const totalSessions = distData.reduce((a, b) => a + b, 0);
 
     // ==========================================
-    // 1. กราฟแท่ง OT Trend (Bar Chart - Dynamic Threshold & Glassmorphism)
+    // 1. กราฟแท่ง OT Trend (Bar Chart)
     // ==========================================
     if (_charts.trend) _charts.trend.destroy();
     
-    // คำนวณสีตามเงื่อนไข (Over Limit vs Within Limit)
-    const barColors = mData.map(val => {
-        if (val > _targetValue) return '#ef4444'; // Over limit: Rose/Red alert
-        if (val > 0) return '#3b82f6'; // Within limit: Royal Blue
-        return isDark ? '#334155' : '#cbd5e1'; // Zero/Inactive
-    });
-
     const trendOptions = {
         series: [{ name: 'OT Hours', data: mData }],
         chart: { 
             type: 'bar', 
             height: '100%', 
-            width: '100%',
             toolbar: { show: false },
-            fontFamily: 'Inter, Sarabun, sans-serif',
-            parentHeightOffset: 0,
+            fontFamily: 'Inter, sans-serif',
             animations: { enabled: true, easing: 'easeinout', speed: 800 }
         },
         plotOptions: { 
             bar: { 
-                borderRadius: 7, 
-                borderRadiusApplication: 'end',
-                columnWidth: '46%',
-                distributed: true,
+                borderRadius: 5, 
+                columnWidth: '50%',
                 dataLabels: { position: 'top' } 
             } 
         },
         dataLabels: {
             enabled: true,
-            offsetY: -20,
+            offsetY: -22,
             style: { 
                 fontSize: '10px', 
-                fontFamily: 'Inter, Sarabun, sans-serif',
-                fontWeight: 900 
+                colors: [isDark ? '#f8fafc' : '#475569'], // ปรับสีตาม Theme
+                fontWeight: 800 
             },
             formatter: (val) => val > 0 ? val.toFixed(1) : ''
         },
-        colors: barColors,
-        legend: { show: false },
+        colors: [isDark ? '#60a5fa' : '#2563eb'],
         xaxis: { 
             categories: months,
             labels: { 
                 style: { 
                     colors: isDark ? '#94a3b8' : '#64748b', 
                     fontSize: '10px', 
-                    fontWeight: 700,
-                    fontFamily: 'Inter, Sarabun, sans-serif'
+                    fontWeight: 600 
                 } 
             },
             axisBorder: { show: false },
@@ -23569,45 +22444,22 @@ function renderCharts() {
                 style: { 
                     colors: isDark ? '#94a3b8' : '#64748b', 
                     fontSize: '10px', 
-                    fontWeight: 700,
-                    fontFamily: 'Inter, Sarabun, sans-serif'
+                    fontWeight: 600 
                 }
             }
         },
         tooltip: {
             enabled: true,
-            followCursor: true,
             theme: isDark ? 'dark' : 'light',
             custom: function({ series, seriesIndex, dataPointIndex, w }) {
                 const val = series[seriesIndex][dataPointIndex];
-                const monthName = months[dataPointIndex];
-                const isOver = val > _targetValue;
-                const diff = val - _targetValue;
-                const pctOfTarget = _targetValue > 0 ? Math.round((val / _targetValue) * 100) : 0;
-                const accentColor = isOver ? '#ef4444' : (val > 0 ? '#3b82f6' : '#94a3b8');
-                
-                let statusBadge = '';
-                if (val === 0) {
-                    statusBadge = `<span style="font-size:9px; color:#94a3b8; font-weight:800;">ไม่มีบันทึก OT</span>`;
-                } else if (isOver) {
-                    statusBadge = `<span style="font-size:9.5px; color:#ef4444; font-weight:900; background:rgba(239,68,68,0.12); padding:2px 6px; border-radius:6px;">⚠️ เกินเกณฑ์ (+${diff.toFixed(1)} ชม. / ${pctOfTarget}%)</span>`;
-                } else {
-                    statusBadge = `<span style="font-size:9.5px; color:#10b981; font-weight:900; background:rgba(16,185,129,0.12); padding:2px 6px; border-radius:6px;">✅ ตามเกณฑ์ (${pctOfTarget}% of Limit)</span>`;
-                }
-
+                const monthName = w.globals.labels[dataPointIndex];
                 return `
-                    <div class="sj-custom-tooltip">
-                        <div class="sj-tt-header" style="color:${accentColor};">📊 ${monthName} Monthly OT Analysis</div>
-                        <div class="sj-tt-row" style="margin-bottom:6px;">
-                            <div class="sj-tt-label">
-                                <span class="sj-tt-dot" style="background-color:${accentColor}; box-shadow:0 0 8px ${accentColor}88;"></span>
-                                <span>ชั่วโมงสะสม</span>
-                            </div>
-                            <div class="sj-tt-val" style="font-size:13px; font-weight:900; color:${isDark ? '#ffffff' : '#0f172a'};">${val.toFixed(1)} <small style="font-size:9px; color:#94a3b8; font-weight:700;">HRS</small></div>
-                        </div>
-                        <div style="display:flex; justify-content:space-between; align-items:center; border-top:1px dashed ${isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.06)'}; padding-top:6px;">
-                            <span style="font-size:9px; font-weight:700; color:#94a3b8;">สถานะโควต้า (${_targetValue}h):</span>
-                            ${statusBadge}
+                    <div class="px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg shadow-xl">
+                        <div class="text-[10px] text-slate-400 font-bold uppercase tracking-wider mb-1">${monthName} Analysis</div>
+                        <div class="flex items-center gap-2">
+                            <div class="w-2 h-2 rounded-full bg-blue-500"></div>
+                            <div class="text-white text-sm font-black">${val.toLocaleString()} <small class="text-[10px] font-normal text-slate-400">HRS</small></div>
                         </div>
                     </div>
                 `;
@@ -23616,30 +22468,17 @@ function renderCharts() {
         annotations: {
             yaxis: [{ 
                 y: _targetValue, 
-                borderColor: '#f43f5e', 
-                strokeDashArray: 5,
-                borderWidth: 2,
+                borderColor: '#ef4444', 
+                strokeDashArray: 4,
                 label: { 
-                    text: '🎯 TARGET LIMIT: ' + _targetValue + ' HRS',
-                    position: 'right',
-                    textAnchor: 'end',
-                    offsetX: -10,
-                    offsetY: -3,
-                    style: { 
-                        color: '#ffffff', 
-                        background: '#f43f5e', 
-                        fontSize: '9.5px', 
-                        fontFamily: 'Inter, Sarabun, sans-serif',
-                        fontWeight: 900,
-                        padding: { left: 8, right: 8, top: 3, bottom: 3 }
-                    }
+                    text: 'LIMIT: ' + _targetValue + ' HRS',
+                    style: { color: '#fff', background: '#ef4444', fontSize: '10px', fontWeight: 900 }
                 } 
             }]
         },
         grid: { 
             borderColor: isDark ? 'rgba(255,255,255,0.05)' : '#f1f5f9', 
-            strokeDashArray: 4,
-            padding: { top: 10, bottom: 0, left: 10, right: 15 }
+            strokeDashArray: 4 
         }
     };
 
@@ -23647,189 +22486,96 @@ function renderCharts() {
     _charts.trend.render();
 
     // ==========================================
-    // 2. กราฟวงกลม Distribution (Modern Semi-Donut Gauge)
+    // 2. กราฟวงกลม Distribution (Donut Gauge)
     // ==========================================
-    if (_charts.dist) {
-        _charts.dist.destroy();
-        _charts.dist = null;
-    }
+    if (_charts.dist) _charts.dist.destroy();
 
-    const distEl = $id('ot-dist-chart');
-    if (distEl) {
-        if (totalSessions === 0) {
-            distEl.innerHTML = `
-                <div class="flex flex-col items-center justify-center w-full h-full text-center py-6">
-                    <div class="w-10 h-10 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 mb-2">
-                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
-                    </div>
-                    <span class="text-xs font-bold text-slate-500 dark:text-slate-400">ยังไม่มีบันทึก OT ในช่วงนี้</span>
-                </div>
-            `;
-        } else {
-            const distOptions = {
-                series: distData,
-                labels: ['วันปกติ (x1.5)', 'วันเสาร์ (x1.0)', 'วันหยุด (x3.0)'],
-                chart: { 
-                    type: 'donut', 
-                    height: '100%',
-                    width: '100%',
-                    toolbar: { show: false },
-                    parentHeightOffset: 0,
-                    animations: { 
-                        enabled: true, 
-                        easing: 'easeinout', 
-                        speed: 700,
-                        dynamicAnimation: { enabled: true, speed: 350 }
-                    }
-                },
-                colors: ['#3b82f6', '#10b981', '#f59e0b'], // 1.5 = Vibrant Indigo-Blue, 1.0 = Emerald Green, 3.0 = Warm Sunset Amber
-                stroke: { 
-                    show: true,
-                    width: 3, 
-                    colors: [isDark ? '#0f172a' : '#ffffff'],
-                    lineCap: 'round'
-                },
-                plotOptions: {
-                    pie: {
-                        startAngle: -90,
-                        endAngle: 90,
-                        offsetY: 28, // จัดกึ่งกลางแนวตั้งให้พอดีกับกล่องเสมอ
-                        customScale: 0.96,
-                        expandOnClick: false,
-                        donut: {
-                            size: '76%', // สัดส่วนโค้งสวยงาม สไตล์ Modern Gauge
-                            labels: {
-                                show: true,
-                                name: {
-                                    show: true,
-                                    fontSize: '10.5px',
-                                    fontWeight: 700,
-                                    fontFamily: 'Inter, Prompt, Sarabun, sans-serif',
-                                    color: isDark ? '#94a3b8' : '#64748b',
-                                    offsetY: -30
-                                },
-                                value: {
-                                    show: true,
-                                    fontSize: '23px',
-                                    fontWeight: 900,
-                                    fontFamily: 'Inter, Prompt, Sarabun, sans-serif',
-                                    color: isDark ? '#f8fafc' : '#0f172a',
-                                    offsetY: -6,
-                                    formatter: (v) => {
-                                        if (totalSessions <= 0) return '0%';
-                                        const pct = Math.round((v / totalSessions) * 100);
-                                        return `${pct}%`;
-                                    }
-                                },
-                                total: {
-                                    show: true,
-                                    label: 'TOTAL SESSIONS',
-                                    fontSize: '10.5px',
-                                    fontWeight: 700,
-                                    fontFamily: 'Inter, Prompt, Sarabun, sans-serif',
-                                    color: isDark ? '#94a3b8' : '#64748b',
-                                    formatter: () => `${totalSessions} รายการ`
-                                }
+    const distOptions = {
+        series: distData,
+        labels: ['วันปกติ (x1.5)', 'วันเสาร์ (x1.0)', 'วันหยุด (x3.0)'],
+        chart: { 
+            type: 'donut', 
+            height: '100%',
+            toolbar: { show: false },
+            animations: { enabled: true, speed: 800 }
+        },
+        colors: ['#3b82f6', '#10b981', '#f59e0b'], // Blue, Emerald, Amber
+        stroke: { 
+            width: isDark ? 2 : 3, 
+            colors: [isDark ? '#1e293b' : '#ffffff'] 
+        },
+        plotOptions: {
+            pie: {
+                startAngle: -90,
+                endAngle: 90,
+                offsetY: 15,
+                donut: {
+                    size: '78%',
+                    labels: {
+                        show: true,
+                        name: {
+                            show: true,
+                            fontSize: '11px',
+                            fontWeight: 800,
+                            color: isDark ? '#94a3b8' : '#64748b',
+                            offsetY: -14
+                        },
+                        value: {
+                            show: true,
+                            fontSize: '22px',
+                            fontWeight: 900,
+                            color: isDark ? '#f8fafc' : '#1e293b',
+                            offsetY: -2,
+                            formatter: (v) => totalSessions > 0 ? Math.round((v / totalSessions) * 100) + '%' : '0%'
+                        },
+                        total: {
+                            show: true,
+                            label: 'OT RATIO',
+                            fontSize: '9px',
+                            fontWeight: 900,
+                            color: '#3b82f6',
+                            formatter: (w) => {
+                                const totals = w.globals.seriesTotals;
+                                const sum = totals ? totals.reduce((a, b) => a + b, 0) : 0;
+                                // คำนวณสัดส่วนของ x1.5 เป็นหลัก (หรือจะปรับเป็นยอดรวมก็ได้)
+                                return sum > 0 ? Math.round((totals[0] / sum) * 100) + '%' : '0%';
                             }
                         }
                     }
-                },
-                dataLabels: {
-                    enabled: false // ซ่อน label บนเส้นโค้งเพื่อความสะอาดและไม่เกะกะสายตา
-                },
-                legend: { 
-                    show: false // ผู้ใช้ระบุ: "ไม่ต้องแสดงผลข้อมุลด้านล่าง"
-                },
-                tooltip: { 
-                    enabled: true,
-                    followCursor: true,
-                    theme: isDark ? 'dark' : 'light',
-                    custom: function({ series, seriesIndex, w }) {
-                        const label = w.globals.labels[seriesIndex];
-                        const val = series[seriesIndex];
-                        const color = w.globals.colors[seriesIndex];
-                        const pct = totalSessions > 0 ? Math.round((val / totalSessions) * 100) : 0;
-                        return `
-                            <div class="sj-custom-tooltip" style="padding: 10px 14px; border-radius: 12px; min-width: 145px; box-shadow: 0 10px 25px -5px rgba(0,0,0,0.25);">
-                                <div class="sj-tt-header" style="color:${color}; font-weight: 800; font-size: 11px; margin-bottom: 6px; display: flex; align-items: center; gap: 6px;">
-                                    <span style="width: 8px; height: 8px; border-radius: 99px; background: ${color}; box-shadow: 0 0 8px ${color}88; display: inline-block;"></span>
-                                    <span>${label}</span>
-                                </div>
-                                <div class="sj-tt-row" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-                                    <span style="font-size: 10px; color: #94a3b8; font-weight: 600;">สัดส่วน</span>
-                                    <span style="font-size: 12.5px; font-weight: 900; color: ${isDark ? '#fff' : '#0f172a'};">${pct}%</span>
-                                </div>
-                                <div class="sj-tt-row" style="display: flex; justify-content: space-between; align-items: center;">
-                                    <span style="font-size: 10px; color: #94a3b8; font-weight: 600;">จำนวนเซสชัน</span>
-                                    <span style="font-size: 12px; font-weight: 800; color: ${color};">${val} <small style="font-size: 9px; color: #94a3b8; font-weight: 600;">รายการ</small></span>
-                                </div>
-                            </div>
-                        `;
-                    }
-                },
-                // ปรับขนาดและการจัดวางให้กึ่งกลางและพอดีกับทุกขนาดจอ
-                responsive: [
-                    {
-                        breakpoint: 1024,
-                        options: {
-                            plotOptions: {
-                                pie: {
-                                    offsetY: 26,
-                                    customScale: 0.95,
-                                    donut: {
-                                        labels: {
-                                            name: { fontSize: '10px', offsetY: -28 },
-                                            value: { fontSize: '21px', offsetY: -6 },
-                                            total: { fontSize: '10px' }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    },
-                    {
-                        breakpoint: 640,
-                        options: {
-                            plotOptions: {
-                                pie: {
-                                    offsetY: 22,
-                                    customScale: 0.92,
-                                    donut: {
-                                        labels: {
-                                            name: { fontSize: '9.5px', offsetY: -24 },
-                                            value: { fontSize: '19px', offsetY: -5 },
-                                            total: { fontSize: '9.5px' }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    },
-                    {
-                        breakpoint: 420,
-                        options: {
-                            plotOptions: {
-                                pie: {
-                                    offsetY: 18,
-                                    customScale: 0.88,
-                                    donut: {
-                                        labels: {
-                                            name: { fontSize: '9px', offsetY: -20 },
-                                            value: { fontSize: '17px', offsetY: -4 },
-                                            total: { fontSize: '9px' }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                ]
-            };
+                }
+            }
+        },
+        dataLabels: {
+            enabled: true,
+            formatter: (val) => val > 0 ? val.toFixed(0) + "%" : "",
+            style: { fontSize: '9px', fontWeight: 800, colors: ['#ffffff'] },
+            dropShadow: { enabled: false }
+        },
+        legend: { 
+            show: true,
+            position: 'bottom',
+            fontSize: '10px',
+            fontWeight: 700,
+            labels: { colors: isDark ? '#cbd5e1' : '#64748b' },
+            markers: { radius: 12, width: 8, height: 8 },
+            itemMargin: { horizontal: 8, vertical: 0 }
+        },
+        tooltip: { 
+            theme: 'dark',
+            y: { formatter: (v) => v + " รายการ" }
+        },
+        // การปรับแต่งสำหรับมือถือ
+        responsive: [{
+            breakpoint: 480,
+            options: {
+                legend: { fontSize: '9px', itemMargin: { horizontal: 4 } },
+                plotOptions: { pie: { donut: { labels: { value: { fontSize: '18px' } } } } }
+            }
+        }]
+    };
 
-            _charts.dist = new ApexCharts(distEl, distOptions);
-            _charts.dist.render();
-        }
-    }
+    _charts.dist = new ApexCharts($id('ot-dist-chart'), distOptions);
+    _charts.dist.render();
 }
 
 
@@ -23941,8 +22687,7 @@ async function remove(id) {
         autoSchedule, 
         applyTypeSchedule, 
         calcHours, 
-        save,
-        updateUI
+        save 
     };
 })();
 
@@ -24055,11 +22800,6 @@ function renderTable() {
     const tbody = document.getElementById('sj-table-body');
     if (!tbody) return;
 
-    const countBadge = document.getElementById('sj-table-count');
-    if (countBadge) {
-        countBadge.textContent = `${_filteredRecords.length} RECORDS`;
-    }
-
     if (_filteredRecords.length === 0) {
         tbody.innerHTML = `<tr><td colspan="6" class="py-16 text-center text-slate-300 font-black uppercase tracking-widest text-[10px]">No Special Missions Logged</td></tr>`;
         return;
@@ -24125,233 +22865,153 @@ function renderCharts() {
     });
 
     // ==========================================
-    // 2. กราฟ 1: WORKLOAD DISTRIBUTION (Upgraded Elegant Progress Bars)
+    // 2. กราฟ 1: WORKLOAD DISTRIBUTION (Horizontal Pill Bars)
     // ==========================================
     const assignorEl = document.getElementById('sj-assignor-chart');
     if (assignorEl) {
-        if (_charts.assignor && typeof _charts.assignor.destroy === 'function') {
-            _charts.assignor.destroy();
-            _charts.assignor = null;
-        }
-
-        if (sorted.length === 0) {
-            assignorEl.innerHTML = `
-                <div class="flex flex-col items-center justify-center w-full h-full text-center py-4">
-                    <div class="w-9 h-9 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 mb-2">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
-                    </div>
-                    <span class="text-xs font-bold text-slate-500 dark:text-slate-400">ยังไม่มีข้อมูลภารกิจ</span>
-                </div>
-            `;
-        } else {
-            const maxVal = sorted[0][1] || 1;
-            const totalTasks = sorted.reduce((sum, item) => sum + item[1], 0) || 1;
-
-            const rankThemes = [
-                {
-                    bg: 'linear-gradient(90deg, #6366f1 0%, #818cf8 100%)',
-                    badgeBg: 'linear-gradient(135deg, #6366f1, #4f46e5)',
-                    badgeShadow: '0 2px 6px rgba(99, 102, 241, 0.4)',
-                    pctBg: 'rgba(99, 102, 241, 0.1)',
-                    pctColor: '#4f46e5',
-                    glow: '0 2px 8px rgba(99, 102, 241, 0.3)'
-                },
-                {
-                    bg: 'linear-gradient(90deg, #8b5cf6 0%, #a78bfa 100%)',
-                    badgeBg: 'linear-gradient(135deg, #8b5cf6, #7c3aed)',
-                    badgeShadow: '0 2px 6px rgba(139, 92, 246, 0.4)',
-                    pctBg: 'rgba(139, 92, 246, 0.1)',
-                    pctColor: '#7c3aed',
-                    glow: '0 2px 8px rgba(139, 92, 246, 0.3)'
-                },
-                {
-                    bg: 'linear-gradient(90deg, #3b82f6 0%, #60a5fa 100%)',
-                    badgeBg: 'linear-gradient(135deg, #3b82f6, #2563eb)',
-                    badgeShadow: '0 2px 6px rgba(59, 130, 246, 0.4)',
-                    pctBg: 'rgba(59, 130, 246, 0.1)',
-                    pctColor: '#2563eb',
-                    glow: '0 2px 8px rgba(59, 130, 246, 0.3)'
-                },
-                {
-                    bg: 'linear-gradient(90deg, #10b981 0%, #34d399 100%)',
-                    badgeBg: 'linear-gradient(135deg, #10b981, #059669)',
-                    badgeShadow: '0 2px 6px rgba(16, 185, 129, 0.4)',
-                    pctBg: 'rgba(16, 185, 129, 0.1)',
-                    pctColor: '#059669',
-                    glow: '0 2px 8px rgba(16, 185, 129, 0.3)'
-                },
-                {
-                    bg: 'linear-gradient(90deg, #f59e0b 0%, #fbbf24 100%)',
-                    badgeBg: 'linear-gradient(135deg, #f59e0b, #d97706)',
-                    badgeShadow: '0 2px 6px rgba(245, 158, 11, 0.4)',
-                    pctBg: 'rgba(245, 158, 11, 0.1)',
-                    pctColor: '#d97706',
-                    glow: '0 2px 8px rgba(245, 158, 11, 0.3)'
+        if (_charts.assignor) _charts.assignor.destroy();
+        _charts.assignor = new ApexCharts(assignorEl, {
+            series: [{ name: 'ภารกิจ', data: sorted.map(x => x[1]) }],
+            chart: {
+                type: 'bar',
+                height: '100%',
+                width: '100%',
+                toolbar: { show: false },
+                parentHeightOffset: 0,
+                animations: { enabled: true, easing: 'easeinout', speed: 800 }
+            },
+            plotOptions: {
+                bar: {
+                    horizontal: true,
+                    borderRadius: 6,
+                    distributed: true,
+                    barHeight: '35%',
+                    dataLabels: { position: 'right' }
                 }
-            ];
-
-            const isSparse = sorted.length <= 3;
-            assignorEl.innerHTML = `
-                <div class="sj-workload-list ${isSparse ? 'sparse' : ''}" style="width:100%; height:100%; max-height:100%; display:flex; flex-direction:column; ${isSparse ? 'justify-content:space-evenly;' : 'justify-content:flex-start;'} gap:7px; padding:2px 4px 6px 4px; box-sizing:border-box; overflow-y:auto; overflow-x:hidden; scrollbar-width:none; -ms-overflow-style:none; overscroll-behavior-y:contain; -webkit-overflow-scrolling:touch;">
-                    ${sorted.map(([name, count], idx) => {
-                        const theme = rankThemes[idx] || rankThemes[4];
-                        const widthPct = Math.max(6, Math.round((count / maxVal) * 100));
-                        const sharePct = Math.round((count / totalTasks) * 100);
-                        return `
-                            <div class="sj-workload-item" style="width:100%; flex-shrink:0; display:flex; flex-direction:column; gap:4px; padding:4px 8px; border-radius:10px; box-sizing:border-box;" title="${name}: ${count} งาน (${sharePct}%)">
-                                <div class="sj-workload-header" style="display:flex; align-items:center; justify-content:space-between; width:100%; box-sizing:border-box;">
-                                    <div class="sj-workload-person" style="display:flex; align-items:center; gap:8px; min-width:0;">
-                                        <span class="sj-rank-badge" style="width:18px; height:18px; border-radius:6px; display:flex; align-items:center; justify-content:center; font-size:10px; font-weight:900; color:#ffffff; flex-shrink:0; background:${theme.badgeBg}; box-shadow:${theme.badgeShadow};">${idx + 1}</span>
-                                        <span class="sj-person-name" style="font-size:11px; font-weight:800; text-transform:uppercase; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${name}</span>
-                                    </div>
-                                    <div class="sj-workload-stats" style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
-                                        <span class="sj-workload-count" style="font-size:11.5px; font-weight:900;">${count}<span class="sj-workload-unit" style="font-size:10px; font-weight:700; color:#94a3b8; margin-left:1px;">งาน</span></span>
-                                        <span class="sj-workload-pct" style="font-size:9.5px; font-weight:800; padding:1px 6px; border-radius:9999px; background:${theme.pctBg}; color:${theme.pctColor};">${sharePct}%</span>
-                                    </div>
+            },
+            colors: ['#6366f1', '#8b5cf6', '#3b82f6', '#10b981', '#f59e0b'],
+            xaxis: {
+                categories: sorted.map(x => x[0]),
+                labels: { show: false },
+                axisBorder: { show: false },
+                axisTicks: { show: false }
+            },
+            yaxis: {
+                labels: {
+                    show: true,
+                    style: { 
+                        fontSize: '10px', 
+                        fontWeight: 900, 
+                        colors: '#64748b'
+                    },
+                    maxWidth: 120
+                }
+            },
+            grid: {
+                show: false,
+                padding: { top: -20, right: 60, left: 10, bottom: 0 }
+            },
+            legend: { show: false },
+            dataLabels: {
+                enabled: true,
+                style: { fontSize: '11px', fontWeight: 950, colors: ['#475569'] },
+                offsetX: 45,
+                formatter: (val) => val + " งาน"
+            },
+            // --- [CUSTOM TOOLTIP: WORKLOAD] ---
+            tooltip: {
+                enabled: true,
+                custom: function({ series, seriesIndex, dataPointIndex, w }) {
+                    const name = w.globals.labels[dataPointIndex];
+                    const val = series[seriesIndex][dataPointIndex];
+                    const color = w.globals.colors[dataPointIndex];
+                    return `
+                        <div class="sj-custom-tooltip">
+                            <div class="sj-tt-header">📊 Workload Insight</div>
+                            <div class="sj-tt-row">
+                                <div class="sj-tt-label">
+                                    <span class="sj-tt-dot" style="background-color:${color}; box-shadow: 0 0 8px ${color}66;"></span>
+                                    <span>${name}</span>
                                 </div>
-                                <div class="sj-workload-track" style="width:100%; height:7px; border-radius:9999px; overflow:hidden; position:relative; box-sizing:border-box;">
-                                    <div class="sj-workload-bar" data-width="${widthPct}%" style="width:0%; height:100%; border-radius:9999px; background:${theme.bg}; box-shadow:${theme.glow}; transition:width 0.8s cubic-bezier(0.34, 1.56, 0.64, 1);"></div>
-                                </div>
+                                <div class="sj-tt-val">${val} <small>งาน</small></div>
                             </div>
-                        `;
-                    }).join('')}
-                </div>
-            `;
-
-            // Trigger animation smoothly
-            requestAnimationFrame(() => {
-                setTimeout(() => {
-                    assignorEl.querySelectorAll('.sj-workload-bar').forEach(bar => {
-                        const targetWidth = bar.getAttribute('data-width') || '0%';
-                        bar.style.width = targetWidth;
-                    });
-                }, 40);
-            });
-        }
+                        </div>
+                    `;
+                }
+            },
+            states: { hover: { filter: { type: 'lighten', value: 0.1 } } }
+        });
+        _charts.assignor.render();
     }
 
     // ==========================================
-    // 3. กราฟ 2: VOLUME FREQUENCY (Modern Radiant Glow Area Chart)
+    // 3. กราฟ 2: VOLUME FREQUENCY (Glowing Area Chart)
     // ==========================================
     const volumeEl = document.getElementById('sj-volume-chart');
     if (volumeEl) {
         if (_charts.volume) _charts.volume.destroy();
         _charts.volume = new ApexCharts(volumeEl, {
-            series: [{ name: 'ภารกิจ', data: mData }],
+            series: [{ name: 'จำนวนงาน', data: mData }],
             chart: {
                 type: 'area',
                 height: '100%',
                 width: '100%',
                 toolbar: { show: false },
-                parentHeightOffset: 0,
-                animations: { 
-                    enabled: true, 
-                    easing: 'easeinout', 
-                    speed: 800,
-                    animateGradually: { enabled: true, delay: 120 }
-                },
+                offsetY: -15,
+                sparkline: { enabled: false },
                 dropShadow: {
                     enabled: true,
-                    top: 6,
-                    left: 0,
-                    blur: 6,
-                    color: '#2563eb',
-                    opacity: 0.2
+                    top: 10, left: 0, blur: 8, 
+                    color: '#3b82f6', opacity: 0.15 
                 }
             },
-            stroke: { 
-                curve: 'smooth', 
-                width: 3.5, 
-                lineCap: 'round' 
-            },
+            stroke: { curve: 'smooth', width: 4, lineCap: 'round' },
             fill: {
                 type: 'gradient',
                 gradient: {
-                    shade: 'light',
-                    type: 'vertical',
-                    shadeIntensity: 0.5,
-                    gradientToColors: ['#60a5fa'],
-                    inverseColors: false,
+                    shadeIntensity: 1,
                     opacityFrom: 0.45,
                     opacityTo: 0.02,
-                    stops: [0, 85, 100]
+                    stops: [0, 90, 100],
+                    colorStops: [
+                        { offset: 0, color: "#3b82f6", opacity: 0.45 },
+                        { offset: 100, color: "#3b82f6", opacity: 0 }
+                    ]
                 }
             },
-            colors: ['#2563eb'],
-            dataLabels: {
-                enabled: false
-            },
+            colors: ['#3b82f6'],
             xaxis: {
                 categories: ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'],
-                labels: { 
-                    style: { 
-                        fontSize: '9.5px', 
-                        fontWeight: 700, 
-                        colors: '#64748b' 
-                    },
-                    offsetY: -2
-                },
+                labels: { style: { fontSize: '9px', fontWeight: 700, colors: '#94a3b8' } },
                 axisBorder: { show: false },
-                axisTicks: { show: false },
-                crosshairs: {
-                    show: true,
-                    width: 1,
-                    stroke: {
-                        color: '#94a3b8',
-                        width: 1,
-                        dashArray: 4
-                    }
-                }
+                axisTicks: { show: false }
             },
-            yaxis: {
-                show: true,
-                min: 0,
-                forceNiceScale: true,
-                labels: {
-                    style: {
-                        fontSize: '9px',
-                        fontWeight: 700,
-                        colors: '#94a3b8'
-                    },
-                    formatter: (v) => Math.round(v)
-                }
-            },
+            yaxis: { show: false },
             grid: {
                 show: true,
-                borderColor: 'rgba(226, 232, 240, 0.6)',
-                strokeDashArray: 4,
-                padding: { top: 0, bottom: 0, left: 10, right: 15 },
-                xaxis: { lines: { show: false } },
-                yaxis: { lines: { show: true } }
+                borderColor: '#f1f5f9',
+                strokeDashArray: 5,
+                padding: { top: 0, bottom: 0, left: 15, right: 15 }
             },
             markers: { 
-                size: 0,
-                hover: { 
-                    size: 6, 
-                    strokeWidth: 3, 
-                    strokeColors: '#ffffff', 
-                    colors: '#2563eb' 
-                } 
+                size: 0, 
+                hover: { size: 6, strokeWidth: 3, strokeColors: '#fff', colors: '#3b82f6' } 
             },
             // --- [CUSTOM TOOLTIP: VOLUME] ---
             tooltip: {
                 enabled: true,
-                shared: false,
-                intersect: false,
                 custom: function({ series, seriesIndex, dataPointIndex, w }) {
                     const month = w.globals.categoryLabels[dataPointIndex];
                     const val = series[seriesIndex][dataPointIndex];
-                    const total = series[seriesIndex].reduce((a, b) => a + b, 0) || 1;
-                    const pct = Math.round((val / total) * 100);
                     return `
                         <div class="sj-custom-tooltip">
-                            <div class="sj-tt-header">📈 Volume Analytics (${month})</div>
+                            <div class="sj-tt-header">📈 Monthly Frequency</div>
                             <div class="sj-tt-row">
                                 <div class="sj-tt-label">
-                                    <span class="sj-tt-dot" style="background-color:#2563eb; box-shadow: 0 0 8px rgba(37, 99, 235, 0.6);"></span>
-                                    <span>จำนวนภารกิจ</span>
+                                    <span class="sj-tt-dot" style="background-color:#3b82f6; box-shadow: 0 0 8px rgba(59, 130, 246, 0.5);"></span>
+                                    <span>${month}</span>
                                 </div>
-                                <div class="sj-tt-val">${val} <small>งาน (${pct}%)</small></div>
+                                <div class="sj-tt-val">${val} <small>ภารกิจ</small></div>
                             </div>
                         </div>
                     `;
@@ -24640,7 +23300,7 @@ function updateVendorFaultFeed(records) {
     if (!container) return;
 
     // กรองเฉพาะ VENDOR FAULT และเลือก 10 รายการล่าสุด
-    const vendorFaults = records.filter(r => r.judgment === 'VENDOR FAULT').slice(0, 10);
+    const vendorFaults = records.filter(r => getClaimJudgmentCategory(r) === 'VENDOR').slice(0, 10);
 
     if (vendorFaults.length === 0) {
         container.innerHTML = `
@@ -24709,7 +23369,7 @@ function updateVendorFaultFeed(records) {
 
     // 2. รันอนิเมชั่นตัวเลขวิ่ง
     vendorFaults.forEach((r, index) => {
-        animateValue(`vf-qty-num-${index}`, 0, parseInt(r.qty) || 0, 1500);
+        animateValue(`vf-qty-num-${index}`, 0, getClaimQuantity(r), 1500);
     });
 
     // 3. รันอนิเมชั่นเลื่อนขึ้นทีละใบ
@@ -24725,242 +23385,24 @@ function updateVendorFaultFeed(records) {
     }
 }
 
-// --- Universal RFC 4180 CSV Parser (Global) ---
-function parseCSV(text) {
-    if (!text) return [];
-    if (text.charCodeAt(0) === 0xFEFF) {
-        text = text.slice(1);
-    }
-    
-    const lines = [];
-    let row = [];
-    let inQuotes = false;
-    let currentValue = '';
-    
-    let delimiter = ',';
-    const firstLine = text.split(/\r\n|\r|\n/)[0] || '';
-    if (firstLine.includes('\t')) delimiter = '\t';
-    else if (firstLine.includes(';') && !firstLine.includes(',')) delimiter = ';';
-    
-    for (let i = 0; i < text.length; i++) {
-        const char = text[i];
-        const nextChar = text[i + 1];
-        
-        if (char === '"') {
-            if (inQuotes && nextChar === '"') {
-                currentValue += '"';
-                i++;
-            } else {
-                inQuotes = !inQuotes;
-            }
-        } else if (char === delimiter && !inQuotes) {
-            row.push(currentValue.trim());
-            currentValue = '';
-        } else if ((char === '\r' || char === '\n') && !inQuotes) {
-            if (char === '\r' && nextChar === '\n') {
-                i++;
-            }
-            row.push(currentValue.trim());
-            currentValue = '';
-            if (row.some(val => val.length > 0)) {
-                lines.push(row);
-            }
-            row = [];
-        } else {
-            currentValue += char;
-        }
-    }
-    
-    if (currentValue.length > 0 || row.length > 0) {
-        row.push(currentValue.trim());
-        if (row.some(val => val.length > 0)) {
-            lines.push(row);
-        }
-    }
-    
-    return lines;
-}
-window.parseCSV = parseCSV;
-
-// --- Helper Escape CSV Cell ---
-function escapeCSVCell(val) {
-    if (val === null || val === undefined) return '""';
-    const str = typeof val === 'object' ? JSON.stringify(val) : String(val);
-    return `"${str.replace(/"/g, '""')}"`;
-}
-
-// --- Export ข้อมูลเคลมเป็น CSV รวมรูปภาพและฟิลด์ทั้งหมดอย่างสมบูรณ์ ---
+// --- Export ข้อมูลเป็น CSV ---
 function exportToCSV() {
-    const recs = S.records || [];
-    if (recs.length === 0) return toast("⚠️ ไม่มีข้อมูลในตารางให้ส่งออก", "error");
-    
-    const headers = [
-        "ID", "Date", "Shift", "Line", "Ref", "Supplier", "PartNo", "PartName", 
-        "Qty", "Unit", "Defect", "Judgment", "Remark", "Inspector", "ImageUrl", "CreatedAt"
-    ];
-    
-    let imageCount = 0;
-    const rows = recs.map(r => {
-        const rawImg = r.imageUrl || r.image_url || r.evidence_img || r.image || '';
-        if (rawImg) imageCount++;
-        return [
-            escapeCSVCell(r.id || ''),
-            escapeCSVCell(r.date || ''),
-            escapeCSVCell(r.shift || 'SHIFT A'),
-            escapeCSVCell(r.line || ''),
-            escapeCSVCell(r.ref || ''),
-            escapeCSVCell(r.supplier || ''),
-            escapeCSVCell(r.partNo || ''),
-            escapeCSVCell(r.partName || ''),
-            escapeCSVCell(r.qty !== undefined ? r.qty : 0),
-            escapeCSVCell(r.unit || 'PCS'),
-            escapeCSVCell(r.defect || ''),
-            escapeCSVCell(r.judgment || ''),
-            escapeCSVCell(r.remark || ''),
-            escapeCSVCell(r.inspector || ''),
-            escapeCSVCell(rawImg),
-            escapeCSVCell(r.created_at || '')
-        ].join(",");
-    });
-    
-    const csvContent = "\uFEFF" + headers.join(",") + "\n" + rows.join("\n");
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    if (S.records.length === 0) return toast("ไม่มีข้อมูลในตาราง", "error");
+    const headers = ["Date", "Shift", "Line", "Ref", "Supplier", "PartNo", "PartName", "Qty", "Unit", "Defect", "Judgment"];
+    const rows = S.records.map(r => [
+        r.date, r.shift, r.line, r.ref, r.supplier, r.partNo, `"${r.partName}"`, r.qty, r.unit, `"${r.defect}"`, r.judgment
+    ]);
+    let csv = "\uFEFF" + headers.join(",") + "\n" + rows.map(e => e.join(",")).join("\n");
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    const today = new Date().toISOString().split('T')[0];
     link.href = url;
-    link.download = `SQE_Claim_Records_With_Images_${today}.csv`;
-    document.body.appendChild(link);
+    link.download = `PartClaim_Export_${new Date().toLocaleDateString()}.csv`;
     link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-    
-    toast(`✅ ส่งออกข้อมูล CSV สำเร็จ ${recs.length} รายการ (พร้อมรูปภาพ ${imageCount} รายการ)`, "success");
+    toast("ส่งออกข้อมูลสำเร็จ", "success");
 }
 
-// --- Master Full Backup ทุกอย่างเป็น CSV รวมรูปภาพทั้งหมด ---
-async function exportAllDataWithImagesToCSV() {
-    toast("⏳ กำลังรวบรวมข้อมูลทุกโมดูลพร้อมรูปภาพ...", "info");
-    try {
-        const recs = S.records || [];
-        const cases8D = (window.Wap8DSystem && typeof window.Wap8DSystem.getCases === 'function') 
-            ? window.Wap8DSystem.getCases() 
-            : (window.Wap8DSystem?.cases || []);
-        const vfData = window.VF_RP_MASTER_DATA || [];
-
-        const headers = [
-            "Module", "RecordID", "Date", "Shift", "Line", "Ref", "Supplier", 
-            "PartNo", "PartName", "Qty", "Unit", "Defect", "Judgment", "Remark", 
-            "Inspector", "Status", "ImageUrl", "ExtraData", "CreatedAt"
-        ];
-        
-        const rows = [];
-        let totalImages = 0;
-        
-        // 1. Claim Records
-        recs.forEach(r => {
-            const rawImg = r.imageUrl || r.image_url || r.evidence_img || r.image || '';
-            if (rawImg) totalImages++;
-            rows.push([
-                escapeCSVCell("CLAIMS"),
-                escapeCSVCell(r.id || ''),
-                escapeCSVCell(r.date || ''),
-                escapeCSVCell(r.shift || 'SHIFT A'),
-                escapeCSVCell(r.line || ''),
-                escapeCSVCell(r.ref || ''),
-                escapeCSVCell(r.supplier || ''),
-                escapeCSVCell(r.partNo || ''),
-                escapeCSVCell(r.partName || ''),
-                escapeCSVCell(r.qty !== undefined ? r.qty : 0),
-                escapeCSVCell(r.unit || 'PCS'),
-                escapeCSVCell(r.defect || ''),
-                escapeCSVCell(r.judgment || ''),
-                escapeCSVCell(r.remark || ''),
-                escapeCSVCell(r.inspector || ''),
-                escapeCSVCell(r.judgment || 'NORMAL'),
-                escapeCSVCell(rawImg),
-                escapeCSVCell(''),
-                escapeCSVCell(r.created_at || '')
-            ].join(","));
-        });
-        
-        // 2. 8D Cases
-        if (Array.isArray(cases8D)) {
-            cases8D.forEach(c => {
-                const img = c.evidence_img || c.image_url || c.report_data?.evidence_img || '';
-                if (img) totalImages++;
-                rows.push([
-                    escapeCSVCell("8D_REPORTS"),
-                    escapeCSVCell(c.id || c.case_id || ''),
-                    escapeCSVCell(c.issue_date || c.date || ''),
-                    escapeCSVCell(''),
-                    escapeCSVCell(''),
-                    escapeCSVCell(c.case_no || c.ref_no || ''),
-                    escapeCSVCell(c.supplier_name || c.supplier || ''),
-                    escapeCSVCell(c.part_no || ''),
-                    escapeCSVCell(c.part_name || ''),
-                    escapeCSVCell(c.defect_qty || 1),
-                    escapeCSVCell('PCS'),
-                    escapeCSVCell(c.defect_title || c.defect || ''),
-                    escapeCSVCell(c.status || ''),
-                    escapeCSVCell(c.description || ''),
-                    escapeCSVCell(c.engineer || c.author || ''),
-                    escapeCSVCell(c.status || 'D1'),
-                    escapeCSVCell(img),
-                    escapeCSVCell(c.report_data ? c.report_data : ''),
-                    escapeCSVCell(c.created_at || '')
-                ].join(","));
-            });
-        }
-        
-        // 3. VF/RP Rules
-        if (Array.isArray(vfData)) {
-            vfData.forEach(v => {
-                rows.push([
-                    escapeCSVCell("VF_RP_RULES"),
-                    escapeCSVCell(v.id || ''),
-                    escapeCSVCell(''),
-                    escapeCSVCell(''),
-                    escapeCSVCell(''),
-                    escapeCSVCell(v.vendor_code || ''),
-                    escapeCSVCell(v.supplier_name || v.supplier || ''),
-                    escapeCSVCell(v.part_no || ''),
-                    escapeCSVCell(v.parts_group || ''),
-                    escapeCSVCell(0),
-                    escapeCSVCell(''),
-                    escapeCSVCell(''),
-                    escapeCSVCell(v.rule_type || ''),
-                    escapeCSVCell(v.inform_email_to || ''),
-                    escapeCSVCell(v.iqc_eng_name || v.engineer || ''),
-                    escapeCSVCell(v.status || 'active'),
-                    escapeCSVCell(''),
-                    escapeCSVCell(v),
-                    escapeCSVCell('')
-                ].join(","));
-            });
-        }
-        
-        const csvContent = "\uFEFF" + headers.join(",") + "\n" + rows.join("\n");
-        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement("a");
-        const today = new Date().toISOString().split('T')[0];
-        link.href = url;
-        link.download = `SQE_Master_Full_Backup_With_Images_${today}.csv`;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        URL.revokeObjectURL(url);
-        
-        toast(`📦 สำรองข้อมูลทั้งระบบพร้อมรูปภาพสำเร็จ (${rows.length} รายการ, รูปภาพ ${totalImages} รูป)`, "success");
-    } catch (err) {
-        console.error("Full System Backup CSV Error:", err);
-        toast("❌ ส่งออกข้อมูลสำรองล้มเหลว: " + (err.message || err), "error");
-    }
-}
-window.exportAllDataWithImagesToCSV = exportAllDataWithImagesToCSV;
-
-// --- Trigger Import ---
+// --- Import ข้อมูลจาก JSON ---
 function triggerImport() {
     const inp = $id('import-hidden-input');
     if (inp && typeof inp.click === 'function') {
@@ -25068,15 +23510,7 @@ async function uploadToSupabaseStorage(fileOrBase64, bucketName = 'evidences') {
 
     } catch (err) {
         console.error("❌ Storage Upload Error:", err.message);
-        // หากส่งไม่สำเร็จ ให้บีบอัด Base64 ให้กะทัดรัด (~50KB) เพื่อประหยัดพื้นที่ฐานข้อมูลและลื่นไหลในทุกอุปกรณ์
-        try {
-            if (typeof fileOrBase64 === 'string' && fileOrBase64.startsWith('data:')) {
-                const mini = await compressImageToDataUrl(fileOrBase64, 900, 0.65);
-                return mini || fileOrBase64;
-            }
-        } catch (compErr) {
-            console.warn('[Storage Fallback Compression Warning]', compErr);
-        }
+        // หากส่งไม่สำเร็จ ให้ส่งค่าเดิมกลับไป (Base64) เพื่อให้ระบบทำงานต่อได้แต่อาจจะโหลดช้าในอนาคต
         return fileOrBase64; 
     }
 }
@@ -25099,31 +23533,6 @@ async function deleteFromSupabaseStorage(fileUrlOrPath, bucketName = 'evidences'
 
         if (!filePath) return;
 
-        // 🛡️ Reference Check: ป้องกันการลบรูปภาพที่ยังมีรายการอื่นใช้งานอยู่
-        const checkUrlMatch = (candidate) => {
-            if (!candidate || typeof candidate !== 'string') return false;
-            return candidate.includes(filePath) || filePath.includes(candidate.split('?')[0].split('#')[0]);
-        };
-
-        let isReferenced = false;
-        // 1. ตรวจสอบในตาราง Claim (S.records)
-        if (typeof S !== 'undefined' && Array.isArray(S.records)) {
-            isReferenced = S.records.some(r => checkUrlMatch(r.imageUrl || r.image_url));
-        }
-
-        // 2. ตรวจสอบในตาราง Support Records (WapSupportLogs)
-        if (!isReferenced && typeof WapSupportLogs !== 'undefined' && typeof WapSupportLogs.getRecords === 'function') {
-            const supRecs = WapSupportLogs.getRecords();
-            if (Array.isArray(supRecs)) {
-                isReferenced = supRecs.some(r => checkUrlMatch(r.imageUrl || r.image_url));
-            }
-        }
-
-        if (isReferenced) {
-            console.log(`[Supabase Storage] File is still referenced by other active records, skipping deletion: ${filePath}`);
-            return;
-        }
-
         const sb = typeof sqeClient !== 'undefined' ? sqeClient : (typeof wapClient !== 'undefined' ? wapClient : (typeof getSupabase === 'function' ? getSupabase() : null));
         if (sb && sb.storage) {
             const { data, error } = await sb.storage.from(bucketName).remove([filePath]);
@@ -25144,22 +23553,19 @@ window.deleteFromSupabaseStorage = deleteFromSupabaseStorage;
  * ═══════════════════════════════════════════════════════
  */
 
-// 1. พจนานุกรมคำใกล้เคียง (Aliases) เพื่อจับคู่หัวตารางใน CSV/Excel กับระบบ
+// 1. พจนานุกรมคำใกล้เคียง (Aliases) เพื่อจับคู่หัวตารางใน Excel กับระบบ
 const fieldAliases = {
     date: ['inspection date', 'claim date', 'วันที่', 'date', 'occurred'],
-    partNo: ['partno', 'pn', 'part number', 'p/n', 'รหัสพาร์ท', 'part_no'],
-    partName: ['part name', 'ชื่อพาร์ท', 'description', 'item name', 'part_name'],
-    supplier: ['vendor name', 'supplier name', 'ผู้จำหน่าย', 'ชื่อผู้ขาย', 'vendor', 'supplier'],
-    defect: ['trouble claim', 'defect', 'อาการเสีย', 'problem', 'issue', 'ข้อบกพร่อง'],
+    partNo: ['partno', 'pn', 'part number', 'p/n', 'รหัสพาร์ท'],
+    partName: ['part name', 'ชื่อพาร์ท', 'description', 'item name'],
+    supplier: ['vendor name', 'supplier name', 'ผู้จำหน่าย', 'ชื่อผู้ขาย', 'vendor'],
+    defect: ['trouble claim', 'defect', 'อาการเสีย', 'problem', 'issue'],
     qty: ['qty', 'quantity', 'จำนวน', 'pcs', 'amount'],
-    line: ['production line', 'ไลน์', 'line', 'area', 'process', 'สายการผลิต'],
-    ref: ['claim no', 'order no', 'ref', 'เลขที่อ้างอิง', 'lotno', 'lot'],
-    remark: ['remark', 'remark1', 'note', 'หมายเหตุ', 'รายละเอียด'],
-    judgment: ['judgment', 'result', 'status', 'ผลการตรวจ', 'ผลการตัดสิน'],
-    shift: ['shift', 'กะ', 'turn'],
-    imageUrl: ['imageurl', 'image_url', 'image', 'picture', 'photo', 'รูปภาพ', 'รูปหลักฐาน', 'หลักฐานรูปภาพ', 'evidence_img', 'evidence', 'img'],
-    id: ['id', 'recordid', 'record_id', 'รหัส', 'ลำดับ'],
-    module: ['module', 'โมดูล', 'type']
+    line: ['production line', 'ไลน์', 'line', 'area', 'process'],
+    ref: ['claim no', 'order no', 'ref', 'เลขที่อ้างอิง'],
+    remark: ['remark', 'remark1', 'note', 'หมายเหตุ'],
+    judgment: ['judgment', 'result', 'status', 'ผลการตรวจ'],
+    shift: ['shift', 'กะ', 'turn']
 };
 
 // 2. ฟังก์ชันช่วยค้นหาหัวตารางที่ตรงที่สุด
@@ -25171,224 +23577,127 @@ function findBestMatch(headerName) {
     for (const [key, aliases] of faEntries) {
         for (const alias of (aliases || [])) {
             const cleanAlias = String(alias).toLowerCase().replace(/[^a-z0-9ก-๙]/gi, '').trim();
-            if (cleanHeader === cleanAlias) return key;
+            if (cleanHeader === cleanAlias) return key; // ตรงเป๊ะ
         }
     }
     return null;
 }
 
-// 3. ฟังก์ชันหลักในการนำเข้าไฟล์ (รองรับ CSV พร้อมรูปภาพ, Excel, และ JSON)
+// 3. ฟังก์ชันหลักในการนำเข้าไฟล์
 async function handleImport(event) {
-    const file = event.target.files && event.target.files[0];
+    const file = event.target.files[0];
     if (!file) return;
 
-    const fileName = file.name || '';
-    const fileExt = fileName.split('.').pop().toLowerCase();
-    toast(`⏳ กำลังวิเคราะห์ไฟล์ ${fileName}...`, "info");
+    toast("⏳ กำลังวิเคราะห์ไฟล์...", "info");
 
-    try {
-        let rawRows = [];
-
-        if (fileExt === 'json') {
-            // A. นำเข้าจาก JSON
-            const text = await file.text();
-            const parsed = JSON.parse(text);
-            const items = Array.isArray(parsed) ? parsed : (parsed.records || parsed.claims || []);
-            if (!items || items.length === 0) {
-                return toast("❌ ไม่พบข้อมูลรายการในไฟล์ JSON", "error");
-            }
-            rawRows = [
-                ["id", "date", "shift", "line", "ref", "supplier", "partNo", "partName", "qty", "unit", "defect", "judgment", "remark", "inspector", "imageUrl"],
-                ...items.map(it => [
-                    it.id || generateUUID(),
-                    it.date || new Date().toISOString().split('T')[0],
-                    it.shift || 'SHIFT A',
-                    it.line || '',
-                    it.ref || '',
-                    it.supplier || '',
-                    it.partNo || '',
-                    it.partName || '',
-                    it.qty || 1,
-                    it.unit || 'PCS',
-                    it.defect || '',
-                    it.judgment || 'VENDOR FAULT',
-                    it.remark || '',
-                    it.inspector || S.currentUser || 'Inspector',
-                    it.imageUrl || it.image_url || it.evidence_img || it.image || ''
-                ])
-            ];
-        } else if (fileExt === 'csv' || file.type.includes('text') || file.type.includes('csv')) {
-            // B. นำเข้าจาก CSV (รองรับ Encoding UTF-8, RFC 4180, และ Base64/URLs ของรูปภาพ)
-            const text = await file.text();
-            rawRows = parseCSV(text);
-            if (!rawRows || rawRows.length < 2) {
-                return toast("❌ ไม่พบข้อมูลในไฟล์ CSV (ต้องมีหัวตารางและอย่างน้อย 1 แถว)", "error");
-            }
-        } else {
-            // C. นำเข้าจาก Excel (.xlsx, .xls)
-            const buffer = await file.arrayBuffer();
-            const data = new Uint8Array(buffer);
+    const reader = new FileReader();
+    reader.onload = async (e) => {
+        try {
+            const data = new Uint8Array(e.target.result);
             const workbook = XLSX.read(data, { type: 'array', cellDates: true });
             const sheet = workbook.Sheets[workbook.SheetNames[0]];
-            rawRows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" });
-        }
+            const rawRows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" });
 
-        if (!rawRows || rawRows.length < 2) {
-            return toast("❌ โครงสร้างไฟล์ไม่ถูกต้อง หรือไม่มีข้อมูล", "error");
-        }
+            let headerRowIndex = -1;
+            let mapping = {};
 
-        let headerRowIndex = -1;
-        let mapping = {};
+            // --- STEP 1: ค้นหาหัวตาราง (Scoring System) ---
+            for (let i = 0; i < Math.min(rawRows.length, 20); i++) {
+                let currentMapping = {};
+                let score = 0;
+                rawRows[i].forEach((cell, idx) => {
+                    const matchedKey = findBestMatch(cell);
+                    if (matchedKey) {
+                        currentMapping[matchedKey] = idx;
+                        score++;
+                    }
+                });
+                // ถ้าในหนึ่งแถวเจอหัวข้อตรงมากกว่า 4 หัวข้อ มั่นใจว่าเป็นหัวตาราง
+                if (score >= 4) {
+                    headerRowIndex = i;
+                    mapping = currentMapping;
+                    break;
+                }
+            }
 
-        // ค้นหาแถวหัวตาราง (Scoring System)
-        for (let i = 0; i < Math.min(rawRows.length, 25); i++) {
-            let currentMapping = {};
-            let score = 0;
-            rawRows[i].forEach((cell, idx) => {
-                const matchedKey = findBestMatch(cell);
-                if (matchedKey) {
-                    currentMapping[matchedKey] = idx;
-                    score++;
+            if (headerRowIndex === -1) {
+                return toast("❌ ไม่พบหัวตารางที่ถูกต้องในไฟล์ Excel", "error");
+            }
+
+            // --- STEP 2: ประมวลผลข้อมูลตามแพทเทิร์นระบบ ---
+            const formattedData = rawRows.slice(headerRowIndex + 1).map((row, idx) => {
+                // ข้ามแถวที่ไม่มีข้อมูลหลัก (PN หรือ QTY)
+                if (!row[mapping.partNo] && !row[mapping.qty]) return null;
+
+                // A. จัดการเรื่องวันที่
+                let finalDate = new Date().toISOString().split('T')[0];
+                if (row[mapping.date]) {
+                    const d = row[mapping.date];
+                    finalDate = d instanceof Date ? d.toISOString().split('T')[0] : String(d);
+                }
+
+                // B. วิเคราะห์ Judgment อัตโนมัติ
+                let rawJdg = String(row[mapping.judgment] || '').toUpperCase();
+                let finalJdg = 'VENDOR FAULT'; // ค่าเริ่มต้น
+                if (rawJdg.includes('SF')) finalJdg = 'SF';
+                else if (rawJdg.includes('CTC')) finalJdg = 'CTC';
+                else if (rawJdg.match(/OK|PASS|CAN|USE|ผ่าน|ใช้งานได้/)) finalJdg = 'CAN USE';
+
+                // C. สร้าง Object ให้ตรงตาม Schema ของระบบ
+                return {
+                    id: generateUUID(),
+                    date: finalDate,
+                    shift: String(row[mapping.shift] || 'SHIFT A').toUpperCase(),
+                    line: String(row[mapping.line] || '-').trim(),
+                    ref: String(row[mapping.ref] || '').toUpperCase().trim(),
+                    supplier: String(row[mapping.supplier] || 'Unknown').trim(), // Vendor Name
+                    partName: String(row[mapping.partName] || '-').trim(),       // Part Name
+                    partNo: String(row[mapping.partNo] || '-').trim(),           // partNo
+                    qty: parseInt(String(row[mapping.qty] || 0).replace(/,/g, '')) || 0, // Qty
+                    unit: 'PCS',
+                    defect: String(row[mapping.defect] || '-').trim(),           // Trouble Claim
+                    remark: String(row[mapping.remark] || '').trim(),           // REMARK
+                    judgment: finalJdg,                                          // Judgment
+                    inspector: S.currentUser
+                };
+            }).filter(item => item !== null);
+
+            // --- STEP 3: ยืนยันและบันทึกลง Cloud ---
+            if (formattedData.length === 0) return toast("❌ ไม่พบข้อมูลสำหรับนำเข้า", "error");
+
+            showCustomConfirmDialog({
+                title: "ยืนยันนำเข้าข้อมูล Excel",
+                subtitle: `AI ตรวจสอบและแปลงรูปแบบข้อมูลเรียบร้อยแล้ว พร้อมนำเข้าสู่ระบบ`,
+                badge: "EXCEL SMART IMPORT",
+                type: "info",
+                details: [
+                    { label: "จำนวนรายการ", value: `${formattedData.length} รายการ` },
+                    { label: "ชื่อไฟล์", value: file.name },
+                    { label: "ผู้ดำเนินการ", value: S.currentUser }
+                ],
+                confirmText: "📥 ยืนยันนำเข้าข้อมูล",
+                cancelText: "ยกเลิก",
+                onConfirm: async () => {
+                    try {
+                        const { error } = await sqeClient.from('records').insert(formattedData);
+                        if (error) throw error;
+                        
+                        await loadRecords(); // รีเฟรชตารางหน้าจอ
+                        toast(`✅ นำเข้าข้อมูลสำเร็จ ${formattedData.length} รายการ`, "success");
+                    } catch (err) {
+                        console.error("Critical Import Error:", err);
+                        toast("❌ การนำเข้าขัดข้อง: " + err.message, "error");
+                    }
                 }
             });
-            if (score >= 3 || (currentMapping.partNo !== undefined && currentMapping.defect !== undefined) || (currentMapping.module !== undefined)) {
-                headerRowIndex = i;
-                mapping = currentMapping;
-                break;
-            }
+
+        } catch (err) {
+            console.error("Critical Import Error:", err);
+            toast("❌ การนำเข้าขัดข้อง: " + err.message, "error");
         }
-
-        if (headerRowIndex === -1) {
-            return toast("❌ ไม่พบหัวตารางที่ตรงกับระบบในไฟล์", "error");
-        }
-
-        // แปลงข้อมูลและดึงข้อมูลรูปภาพ
-        let imageCount = 0;
-        const formattedData = rawRows.slice(headerRowIndex + 1).map((row, idx) => {
-            // ข้ามแถวที่ไม่มีข้อมูลหลัก
-            const pNo = mapping.partNo !== undefined ? String(row[mapping.partNo] || '').trim() : '';
-            const def = mapping.defect !== undefined ? String(row[mapping.defect] || '').trim() : '';
-            const supp = mapping.supplier !== undefined ? String(row[mapping.supplier] || '').trim() : '';
-            if (!pNo && !def && !supp) return null;
-
-            // ตรวจสอบโมดูล (กรณีเป็น Master Backup CSV)
-            if (mapping.module !== undefined && row[mapping.module]) {
-                const mod = String(row[mapping.module]).trim().toUpperCase();
-                if (mod && mod !== 'CLAIMS') return null; // เฉพาะ Claims เข้าระบบหลัก
-            }
-
-            // วันที่
-            let finalDate = new Date().toISOString().split('T')[0];
-            if (mapping.date !== undefined && row[mapping.date]) {
-                const d = row[mapping.date];
-                finalDate = d instanceof Date ? d.toISOString().split('T')[0] : String(d).trim();
-            }
-
-            // Judgment
-            let rawJdg = mapping.judgment !== undefined ? String(row[mapping.judgment] || '').toUpperCase() : '';
-            let finalJdg = 'VENDOR FAULT';
-            if (rawJdg.includes('SF')) finalJdg = 'SF';
-            else if (rawJdg.includes('CTC')) finalJdg = 'CTC';
-            else if (rawJdg.match(/OK|PASS|CAN|USE|ผ่าน|ใช้งานได้/)) finalJdg = 'CAN USE';
-
-            // รูปภาพ (ImageUrl / Evidence Image)
-            let imgData = '';
-            if (mapping.imageUrl !== undefined && row[mapping.imageUrl]) {
-                imgData = String(row[mapping.imageUrl]).trim();
-                if (imgData) imageCount++;
-            }
-
-            // ID
-            let recId = mapping.id !== undefined && row[mapping.id] ? String(row[mapping.id]).trim() : '';
-            if (!recId) recId = generateUUID();
-
-            return {
-                id: recId,
-                date: finalDate,
-                shift: mapping.shift !== undefined ? String(row[mapping.shift] || 'SHIFT A').toUpperCase().trim() : 'SHIFT A',
-                line: mapping.line !== undefined ? String(row[mapping.line] || '-').trim() : '-',
-                ref: mapping.ref !== undefined ? String(row[mapping.ref] || '').toUpperCase().trim() : '',
-                supplier: supp || 'Unknown',
-                partName: mapping.partName !== undefined ? String(row[mapping.partName] || '-').trim() : '-',
-                partNo: pNo || '-',
-                qty: mapping.qty !== undefined ? (parseFloat(String(row[mapping.qty] || 0).replace(/,/g, '')) || 0) : 0,
-                unit: 'PCS',
-                defect: def || '-',
-                remark: mapping.remark !== undefined ? String(row[mapping.remark] || '').trim() : '',
-                judgment: finalJdg,
-                inspector: mapping.inspector !== undefined && row[mapping.inspector] ? String(row[mapping.inspector]).trim() : (S.currentUser || 'Inspector'),
-                imageUrl: imgData,
-                created_at: new Date().toISOString()
-            };
-        }).filter(item => item !== null);
-
-        if (formattedData.length === 0) {
-            return toast("❌ ไม่พบข้อมูลรายการที่นำเข้าได้ในไฟล์", "error");
-        }
-
-        showCustomConfirmDialog({
-            title: "📥 ยืนยันนำเข้าข้อมูล (พร้อมรูปภาพ)",
-            subtitle: `วิเคราะห์โครงสร้างไฟล์เรียบร้อยแล้ว ข้อมูลและรูปภาพทั้งหมดพร้อมนำเข้าสู่ระบบ`,
-            badge: fileExt.toUpperCase() + " SMART IMPORT",
-            type: "info",
-            details: [
-                { label: "จำนวนรายการข้อมูล", value: `${formattedData.length} รายการ` },
-                { label: "รายการที่มีรูปภาพประกอบ", value: `${imageCount} รายการ` },
-                { label: "ชื่อไฟล์", value: fileName },
-                { label: "ผู้ดำเนินการ", value: S.currentUser || 'System User' }
-            ],
-            confirmText: "📥 ยืนยันนำเข้าข้อมูลทันที",
-            cancelText: "ยกเลิก",
-            onConfirm: async () => {
-                try {
-                    // รวมข้อมูลเข้าสู่ S.records โดยไม่ทับข้อมูลที่ไม่มี ID ซ้ำ
-                    if (!Array.isArray(S.records)) S.records = [];
-                    
-                    const existingMap = new Map();
-                    S.records.forEach((r, i) => existingMap.set(r.id, i));
-
-                    formattedData.forEach(newItem => {
-                        if (existingMap.has(newItem.id)) {
-                            const idx = existingMap.get(newItem.id);
-                            S.records[idx] = { ...S.records[idx], ...newItem };
-                        } else {
-                            S.records.unshift(newItem);
-                        }
-                    });
-
-                    // บันทึก Local Cache เสมอเพื่อความเสถียร 100%
-                    try {
-                        localStorage.setItem('carrier_records_backup_v4', JSON.stringify(S.records));
-                    } catch (e) {}
-
-                    // ส่งขึ้น Supabase แบบ Upsert
-                    if (typeof sqeClient !== 'undefined' && sqeClient) {
-                        try {
-                            await sqeClient.from('records').upsert(formattedData, { onConflict: 'id' });
-                        } catch (sbErr) {
-                            console.warn("[handleImport] Supabase upsert non-blocking notice:", sbErr);
-                        }
-                    }
-
-                    // รีเฟรชหน้าจอทั้งหมดให้ลื่นไหลทันที
-                    if (typeof renderTable === 'function') renderTable();
-                    if (typeof refreshClaimDashboard === 'function') refreshClaimDashboard();
-                    if (typeof refreshDashboard === 'function') refreshDashboard();
-
-                    toast(`✅ นำเข้าข้อมูลสำเร็จ ${formattedData.length} รายการ (มีรูปภาพ ${imageCount} รายการ)`, "success");
-                } catch (err) {
-                    console.error("Critical Import Error:", err);
-                    toast("❌ การนำเข้าขัดข้อง: " + (err.message || err), "error");
-                }
-            }
-        });
-
-    } catch (err) {
-        console.error("Critical Import Error:", err);
-        toast("❌ การนำเข้าขัดข้อง: " + (err.message || err), "error");
-    } finally {
-        event.target.value = ''; // Reset input
-    }
+    };
+    reader.readAsArrayBuffer(file);
+    event.target.value = ''; // Reset input
 }
 
 /**
@@ -25619,6 +23928,121 @@ function autoHideBanner() {
         }, 30000); 
     }
 }
+/* ============================================================
+   MASTER INITIALIZATION SYSTEM (Unified Start-up)
+   ============================================================ */
+
+window.addEventListener('load', () => {
+    console.log("SQE & WAP System: Initializing...");
+
+    // 1. ระบบสถานะและการแสดงผลเบื้องต้น
+    if (typeof updateLoginNetStatus === 'function') updateLoginNetStatus();
+    if (typeof autoHideBanner === 'function') autoHideBanner();
+
+    // 2. ระบบจัดการภาษา (ตรวจสอบค่าที่จำไว้ หรือใช้ภาษาของ Browser)
+    const savedLang = localStorage.getItem('carrier_lang');
+    const browserLang = navigator.language.startsWith('th') ? 'th' : 'en';
+    const finalLang = savedLang || browserLang;
+    applyLanguage(finalLang);
+
+    // 3. ระบบจดจำบัญชี (Remember Me)
+    const savedEmail = localStorage.getItem('carrier_remembered_email');
+    if (savedEmail) {
+        const emailIn = document.getElementById('login-email');
+        const rememberCheck = document.getElementById('remember-me');
+        if (emailIn) {
+            emailIn.value = savedEmail;
+            emailIn.classList.add('valid');
+        }
+        if (rememberCheck) rememberCheck.checked = true;
+        // เช็คสถานะทันทีที่เปิดเว็บ
+        let lastKnownTrigger = null;
+
+async function watchSystemUpdate() {
+    try {
+        const { data } = await sqeClient
+            .from('system_settings')
+            .select('*')
+            .eq('id', 'global_config')
+            .maybeSingle();
+
+        if (data) {
+            const forceTrigger = data.force_update_trigger || (data.data && data.data.force_update_trigger);
+            const appVer = data.app_version || (data.data && data.data.app_version);
+
+            // 1. ตรวจสอบการบังคับรีเฟรช (Force Update)
+            if (lastKnownTrigger && forceTrigger && forceTrigger !== lastKnownTrigger) {
+                toast("🛡️ Admin สั่งอัปเดตระบบด่วน...", "info");
+                setTimeout(() => {
+                    window.location.reload(true); // บังคับรีโหลดและล้าง Cache
+                }, 2000);
+            }
+            if (forceTrigger) lastKnownTrigger = forceTrigger;
+
+            // 2. แสดง Change Log ใน Sidebar (Optional)
+            if (appVer) {
+                const verDisplay = document.querySelector('.brand-sub');
+                if(verDisplay) verDisplay.textContent = `V${appVer} | SQE SYSTEM`;
+            }
+        }
+    } catch (e) { console.log("Update check failed"); }
+}
+
+// ตรวจสอบทุกๆ 3 นาที
+setInterval(watchSystemUpdate, 180000);
+// และตรวจทันทีที่เปิดแอป
+watchSystemUpdate();
+enforceMaintenanceMode();
+
+// และเช็คซ้ำทุกๆ 30 วินาที (เพื่อให้หน้าจอคนอื่นล็อคเองอัตโนมัติ)
+setInterval(enforceMaintenanceMode, 30000);
+    }
+
+    // 4. ระบบจัดการคลิกภายนอก (Global Click Events)
+    window.addEventListener('click', (e) => {
+        // ปิดเมนูภาษาเมื่อคลิกข้างนอก
+        const langSelector = document.getElementById('lang-selector');
+        const langMenu = document.getElementById('lang-menu');
+        if (langSelector && !langSelector.contains(e.target)) {
+            if (langMenu) langMenu.classList.remove('show');
+        }
+    });
+
+    // 5. ตรวจสอบ Session เก่า (Auto Login)
+    const session = sessionStorage.getItem('sqe_session');
+    if (session) {
+        try {
+            const userData = JSON.parse(session);
+            console.log("Restoring session for:", userData.email);
+            // เรียกใช้ finalizeLogin เพื่อข้ามหน้า Login ไป Dashboard (พร้อม Warp Effect)
+            finalizeLogin(userData.email, userData.role);
+        } catch (err) {
+            console.error("Session restore failed:", err);
+            sessionStorage.removeItem('sqe_session');
+        }
+    }
+
+    // 6. เริ่มการซิงค์ข้อมูลค้างส่ง (หน่วงเวลา 3 วินาทีเพื่อให้แอปพร้อม)
+    if (typeof syncPendingData === 'function') {
+        setTimeout(syncPendingData, 3000);
+    }
+
+    // 7. การลงทะเบียน PWA Service Worker
+    if ('serviceWorker' in navigator) {
+        try {
+            navigator.serviceWorker.register('sw.js')
+                .then(reg => {
+                    console.log('PWA: Service Worker Registered!');
+                    if (reg && typeof reg.update === 'function') {
+                        reg.update().catch(() => {});
+                    }
+                })
+                .catch(err => console.log('PWA: Registration Failed', err));
+        } catch (e) {
+            console.log('PWA: Registration Error', e);
+        }
+    }
+});
 
 function playNeuralFlight() {
     const btn = document.getElementById('btn-commit');
@@ -26054,863 +24478,6 @@ async function updateIDBMetricsDisplay() {
     }
 }
 window.updateIDBMetricsDisplay = updateIDBMetricsDisplay;
-
-/**
- * ══════════════════════════════════════════════════════════════════
- *  WAP DOCUMENT TEMPLATE SYSTEM (DOCUMENT TEMPLATE SETTINGS)
- *  Manages dynamic Header, Footer, Logo, and Branding for 8D & VF/RP
- * ══════════════════════════════════════════════════════════════════
- */
-const WapDocTemplate = (function() {
-    const STORAGE_KEY = 'carrier_doc_template_settings';
-    
-    const DEFAULT_SETTINGS = {
-        company_name_en: "CARRIER AIR CONDITIONING (THAILAND) CO., LTD.",
-        company_name_th: "บริษัท แคเรียร์ แอร์คอนดิชั่นนิ่ง (ประเทศไทย) จำกัด",
-        company_short_name: "CTC",
-        department_name: "Supplier Quality Assurance (SQE) & IQC",
-        default_from_dept: "[ SQ ] / SQE",
-        brand_accent_color: "#003366",
-        company_logo_url: "https://upload.wikimedia.org/wikipedia/commons/thumb/c/c5/Carrier_Global_Logo.svg/1280px-Carrier_Global_Logo.svg.png",
-        company_logo_data: "",
-        show_logo_vfrp: true,
-        show_logo_8d: true,
-
-        vf_format_header: "Format-2 (150-60-07): Vendor Failure Report",
-        vf_banner_title: "VENDOR FAILURE REPORT",
-        vf_footer_text: "Format-2 (150-60-07): Vendor Failure Report",
-
-        rp_format_header: "Format-1 (TS0-60-07): Incoming Inspection Rejection Report",
-        rp_banner_title: "INCOMING INSPECTION REJECTION REPORT",
-        rp_footer_text: "Format-1 (TS0-60-07): Incoming Inspection Rejection Report",
-
-        doc_retention: "5 Year",
-        revision_text: "Revision No.00: 1/07/2024",
-
-        eight_d_title: "8D Report",
-        eight_d_warning: "Suppliers can use any format of the report as long as all mandatory information is present.",
-        eight_d_tag_rp: "[IQC Rejected, RP]",
-        eight_d_tag_vf: "[Line claim, VF]",
-        eight_d_supplier_label: "Suppliers submit",
-        eight_d_company_label: "CTC confirm",
-        eight_d_footer_text: "Proprietary and Confidential",
-
-        updated_at: new Date().toISOString()
-    };
-
-    let _settings = { ...DEFAULT_SETTINGS };
-    let _activePreviewTab = 'vf';
-    let _isInitialized = false;
-
-    function getClients() {
-        const clients = [];
-        const mainSb = (typeof getSupabase === 'function' ? getSupabase() : null) || 
-                       (typeof window !== 'undefined' && window.sqeClient) || 
-                       (typeof sqeClient !== 'undefined' ? sqeClient : null) || 
-                       (typeof window !== 'undefined' && window.supabaseClient) ||
-                       (typeof supabaseClient !== 'undefined' ? supabaseClient : null);
-        if (mainSb) clients.push(mainSb);
-        const wapSb = (typeof getWapSupabase === 'function' ? getWapSupabase() : null) || 
-                      (typeof window !== 'undefined' && window.wapClient) || 
-                      (typeof wapClient !== 'undefined' ? wapClient : null);
-        if (wapSb && wapSb !== mainSb) clients.push(wapSb);
-        return clients;
-    }
-
-    function getSettings() {
-        return { ..._settings };
-    }
-
-    async function init() {
-        if (_isInitialized) return _settings;
-        try {
-            const cached = localStorage.getItem(STORAGE_KEY);
-            if (cached) {
-                try {
-                    const parsed = JSON.parse(cached);
-                    _settings = { ...DEFAULT_SETTINGS, ...parsed };
-                } catch (e) {
-                    console.warn("WapDocTemplate cache parse notice:", e);
-                }
-            }
-            await fetchRemoteSettings();
-            _isInitialized = true;
-        } catch (err) {
-            console.warn("WapDocTemplate init notice:", err);
-        }
-        return _settings;
-    }
-
-    async function fetchRemoteSettings() {
-        try {
-            const clients = getClients();
-            for (const client of clients) {
-                if (!client) continue;
-                try {
-                    const { data, error } = await client
-                        .from('system_settings')
-                        .select('*')
-                        .eq('id', 'doc_template_settings')
-                        .maybeSingle();
-
-                    if (!error && data && data.data) {
-                        _settings = { ...DEFAULT_SETTINGS, ...data.data };
-                        localStorage.setItem(STORAGE_KEY, JSON.stringify(_settings));
-                        return _settings;
-                    }
-                } catch (_) {}
-            }
-        } catch (e) {
-            console.warn("WapDocTemplate fetchRemoteSettings notice:", e);
-        }
-        return _settings;
-    }
-
-    async function saveSettings(newSettings, showToastAlert = true) {
-        try {
-            _settings = {
-                ..._settings,
-                ...newSettings,
-                updated_at: new Date().toISOString()
-            };
-
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(_settings));
-
-            const clients = getClients();
-            let synced = false;
-            for (const client of clients) {
-                if (!client) continue;
-                try {
-                    const { error } = await client.from('system_settings').upsert({
-                        id: 'doc_template_settings',
-                        data: _settings,
-                        updated_at: _settings.updated_at
-                    });
-                    if (!error) synced = true;
-                } catch (_) {}
-            }
-
-            if (showToastAlert && typeof toast === 'function') {
-                toast(synced 
-                    ? "✅ บันทึกเทมเพลตเอกสารและซิงค์สู่ Cloud เรียบร้อยแล้ว" 
-                    : "✅ บันทึกการตั้งค่าเทมเพลตลงแคชเรียบร้อยแล้ว (ออฟไลน์)", 
-                    synced ? "success" : "info"
-                );
-            }
-
-            if (typeof logUserActivity === 'function') {
-                logUserActivity('UPDATE_DOC_TEMPLATES', {
-                    updated_by: (typeof getCurrentUserEmail === 'function') ? getCurrentUserEmail() : 'Admin',
-                    updated_at: _settings.updated_at
-                });
-            }
-
-            updateLivePreview();
-            return true;
-        } catch (err) {
-            console.error("WapDocTemplate saveSettings error:", err);
-            if (showToastAlert && typeof toast === 'function') {
-                toast("❌ เกิดข้อผิดพลาดในการบันทึกเทมเพลต", "error");
-            }
-            return false;
-        }
-    }
-
-    function onRemoteUpdate(remoteData) {
-        if (!remoteData) return;
-        _settings = { ...DEFAULT_SETTINGS, ...remoteData };
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(_settings));
-        updateLivePreview();
-        const panel = document.getElementById('admin-template-settings-panel');
-        if (panel && !panel.classList.contains('hidden')) {
-            renderSettingsForm(panel);
-        }
-    }
-
-    async function resetToDefaults() {
-        if (!confirm("⚠️ ต้องการคืนค่าเทมเพลตเอกสารทั้งหมดเป็นค่าเริ่มต้นมาตรฐานหรือไม่?")) {
-            return;
-        }
-        await saveSettings(DEFAULT_SETTINGS, true);
-        const panel = document.getElementById('admin-template-settings-panel');
-        if (panel) renderSettingsForm(panel);
-    }
-
-    function clearUploadedLogo() {
-        _settings.company_logo_data = "";
-        const logoImgEl = document.getElementById('tpl-logo-preview-img');
-        if (logoImgEl) {
-            const url = _settings.company_logo_url;
-            if (url) {
-                logoImgEl.src = url;
-                logoImgEl.classList.remove('hidden');
-            } else {
-                logoImgEl.classList.add('hidden');
-            }
-        }
-        const emptyTxt = document.getElementById('tpl-logo-empty-txt');
-        if (emptyTxt && !_settings.company_logo_url) emptyTxt.classList.remove('hidden');
-        updateLivePreview();
-        if (typeof toast === 'function') toast("🗑️ ลบรูปอัปโหลดแล้ว (ใช้ URL หรือค่าเริ่มต้น)", "info");
-    }
-
-    function handleLogoUpload(inputEl) {
-        if (!inputEl || !inputEl.files || !inputEl.files[0]) return;
-        const file = inputEl.files[0];
-        if (file.size > 5 * 1024 * 1024) {
-            if (typeof toast === 'function') toast("❌ ไฟล์รูปภาพมีขนาดใหญ่เกิน 5MB", "error");
-            return;
-        }
-
-        const reader = new FileReader();
-        reader.onload = function(e) {
-            const img = new Image();
-            img.onload = function() {
-                const canvas = document.createElement('canvas');
-                let width = img.width;
-                let height = img.height;
-                const maxW = 420;
-                const maxH = 140;
-
-                if (width > maxW || height > maxH) {
-                    const ratio = Math.min(maxW / width, maxH / height);
-                    width = Math.round(width * ratio);
-                    height = Math.round(height * ratio);
-                }
-
-                canvas.width = width;
-                canvas.height = height;
-                const ctx = canvas.getContext('2d');
-                ctx.drawImage(img, 0, 0, width, height);
-
-                const base64Data = canvas.toDataURL('image/png');
-                _settings.company_logo_data = base64Data;
-                
-                const logoImgEl = document.getElementById('tpl-logo-preview-img');
-                if (logoImgEl) {
-                    logoImgEl.src = base64Data;
-                    logoImgEl.classList.remove('hidden');
-                }
-                const emptyTxt = document.getElementById('tpl-logo-empty-txt');
-                if (emptyTxt) emptyTxt.classList.add('hidden');
-
-                updateLivePreview();
-                if (typeof toast === 'function') toast("✅ อัปโหลดและประมวลผลโลโก้เรียบร้อย (คลิกบันทึกเพื่อ Sync)", "success");
-            };
-            img.src = e.target.result;
-        };
-        reader.readAsDataURL(file);
-    }
-
-    function saveSettingsFromForm() {
-        const getVal = (id) => {
-            const el = document.getElementById(id);
-            return el ? el.value.trim() : '';
-        };
-        const getCheck = (id) => {
-            const el = document.getElementById(id);
-            return el ? el.checked : false;
-        };
-
-        const newSettings = {
-            company_name_en: getVal('tpl-input-comp-en') || DEFAULT_SETTINGS.company_name_en,
-            company_name_th: getVal('tpl-input-comp-th') || DEFAULT_SETTINGS.company_name_th,
-            company_short_name: getVal('tpl-input-comp-short') || DEFAULT_SETTINGS.company_short_name,
-            department_name: getVal('tpl-input-dept') || DEFAULT_SETTINGS.department_name,
-            default_from_dept: getVal('tpl-input-from') || DEFAULT_SETTINGS.default_from_dept,
-            brand_accent_color: getVal('tpl-input-brand-color') || DEFAULT_SETTINGS.brand_accent_color,
-            company_logo_url: getVal('tpl-input-logo-url') || DEFAULT_SETTINGS.company_logo_url,
-            company_logo_data: _settings.company_logo_data || '',
-            show_logo_vfrp: getCheck('tpl-check-logo-vfrp'),
-            show_logo_8d: getCheck('tpl-check-logo-8d'),
-
-            vf_format_header: getVal('tpl-input-vf-header') || DEFAULT_SETTINGS.vf_format_header,
-            vf_banner_title: getVal('tpl-input-vf-title') || DEFAULT_SETTINGS.vf_banner_title,
-            vf_footer_text: getVal('tpl-input-vf-footer') || DEFAULT_SETTINGS.vf_footer_text,
-
-            rp_format_header: getVal('tpl-input-rp-header') || DEFAULT_SETTINGS.rp_format_header,
-            rp_banner_title: getVal('tpl-input-rp-title') || DEFAULT_SETTINGS.rp_banner_title,
-            rp_footer_text: getVal('tpl-input-rp-footer') || DEFAULT_SETTINGS.rp_footer_text,
-
-            doc_retention: getVal('tpl-input-retention') || DEFAULT_SETTINGS.doc_retention,
-            revision_text: getVal('tpl-input-revision') || DEFAULT_SETTINGS.revision_text,
-
-            eight_d_title: getVal('tpl-input-8d-title') || DEFAULT_SETTINGS.eight_d_title,
-            eight_d_warning: getVal('tpl-input-8d-warning') || DEFAULT_SETTINGS.eight_d_warning,
-            eight_d_tag_rp: getVal('tpl-input-8d-tag-rp') || DEFAULT_SETTINGS.eight_d_tag_rp,
-            eight_d_tag_vf: getVal('tpl-input-8d-tag-vf') || DEFAULT_SETTINGS.eight_d_tag_vf,
-            eight_d_supplier_label: getVal('tpl-input-8d-supp-label') || DEFAULT_SETTINGS.eight_d_supplier_label,
-            eight_d_company_label: getVal('tpl-input-8d-comp-label') || DEFAULT_SETTINGS.eight_d_company_label,
-            eight_d_footer_text: getVal('tpl-input-8d-footer') || DEFAULT_SETTINGS.eight_d_footer_text
-        };
-
-        return saveSettings(newSettings, true);
-    }
-
-    function setPreviewTab(tab) {
-        _activePreviewTab = tab;
-        ['vf', 'rp', '8d'].forEach(t => {
-            const btn = document.getElementById(`tpl-preview-btn-${t}`);
-            if (btn) {
-                if (t === tab) {
-                    btn.className = "px-2.5 py-1 rounded-md text-[10.5px] font-bold bg-white dark:bg-slate-800 text-blue-600 dark:text-blue-400 shadow-2xs border border-slate-200 dark:border-slate-700 transition-all";
-                } else {
-                    btn.className = "px-2.5 py-1 rounded-md text-[10.5px] font-bold text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 transition-all";
-                }
-            }
-        });
-        updateLivePreview();
-    }
-
-    function updateLivePreview() {
-        const previewBox = document.getElementById('tpl-live-preview-box');
-        if (!previewBox) return;
-
-        const getVal = (id, fallback) => {
-            const el = document.getElementById(id);
-            return (el && el.value.trim()) ? el.value.trim() : fallback;
-        };
-        const getCheck = (id, fallback) => {
-            const el = document.getElementById(id);
-            return el ? el.checked : fallback;
-        };
-
-        const compEn = getVal('tpl-input-comp-en', _settings.company_name_en);
-        const compShort = getVal('tpl-input-comp-short', _settings.company_short_name);
-        const brandColor = getVal('tpl-input-brand-color', _settings.brand_accent_color);
-        const logoUrl = _settings.company_logo_data || getVal('tpl-input-logo-url', _settings.company_logo_url);
-        const showLogoVfRp = getCheck('tpl-check-logo-vfrp', _settings.show_logo_vfrp !== false);
-        const showLogo8d = getCheck('tpl-check-logo-8d', _settings.show_logo_8d !== false);
-
-        const vfHeader = getVal('tpl-input-vf-header', _settings.vf_format_header);
-        const vfTitle = getVal('tpl-input-vf-title', _settings.vf_banner_title);
-        const vfFooter = getVal('tpl-input-vf-footer', _settings.vf_footer_text);
-
-        const rpHeader = getVal('tpl-input-rp-header', _settings.rp_format_header);
-        const rpTitle = getVal('tpl-input-rp-title', _settings.rp_banner_title);
-        const rpFooter = getVal('tpl-input-rp-footer', _settings.rp_footer_text);
-
-        const retention = getVal('tpl-input-retention', _settings.doc_retention);
-        const revision = getVal('tpl-input-revision', _settings.revision_text);
-        const defaultFrom = getVal('tpl-input-from', _settings.default_from_dept);
-
-        const d8Title = getVal('tpl-input-8d-title', _settings.eight_d_title);
-        const d8Warning = getVal('tpl-input-8d-warning', _settings.eight_d_warning);
-        const d8TagRp = getVal('tpl-input-8d-tag-rp', _settings.eight_d_tag_rp);
-        const d8TagVf = getVal('tpl-input-8d-tag-vf', _settings.eight_d_tag_vf);
-        const d8SuppLabel = getVal('tpl-input-8d-supp-label', _settings.eight_d_supplier_label);
-        const d8CompLabel = getVal('tpl-input-8d-comp-label', _settings.eight_d_company_label);
-        const d8Footer = getVal('tpl-input-8d-footer', _settings.eight_d_footer_text);
-
-        let previewHtml = '';
-
-        if (_activePreviewTab === 'vf' || _activePreviewTab === 'rp') {
-            const isRP = _activePreviewTab === 'rp';
-            const curHeader = isRP ? rpHeader : vfHeader;
-            const curTitle = isRP ? rpTitle : vfTitle;
-            const curFooter = isRP ? rpFooter : vfFooter;
-
-            previewHtml = `
-            <div class="bg-white text-slate-900 p-4 rounded-lg shadow-sm border border-slate-300 text-[10px] font-sans">
-                <!-- Top Doc Header Bar -->
-                <div class="flex justify-between items-center border-b-2 border-black pb-2 mb-2">
-                    <div class="flex items-center gap-2">
-                        ${(showLogoVfRp && logoUrl) ? `<img src="${logoUrl}" alt="Logo" class="h-6 max-w-[80px] object-contain block" onerror="this.style.display='none'">` : ''}
-                        <span class="font-black text-[11px] tracking-tight">${curHeader}</span>
-                    </div>
-                    <div class="flex items-center gap-1">
-                        <span class="border border-black px-2 py-0.5 font-black text-[10px] bg-white">Retention</span>
-                        <span class="border border-black px-2 py-0.5 font-black text-[10px] bg-white">${retention}</span>
-                    </div>
-                </div>
-
-                <!-- Main Banner Title -->
-                <div class="text-center py-2 border-b-2 border-black mb-3">
-                    <h2 class="text-base font-black tracking-wide leading-tight">${curTitle}</h2>
-                    <p class="text-[10px] font-extrabold text-slate-800 mt-0.5 tracking-wide">${compEn}</p>
-                </div>
-
-                <!-- Meta Table Snippet -->
-                <table class="w-full border-collapse border border-black mb-3 text-[9.5px]">
-                    <tr>
-                        <td class="border border-black px-2 py-1 bg-cyan-100 font-bold w-1/4">TO</td>
-                        <td class="border border-black px-2 py-1">K.Mathira Ch--> VENDOR</td>
-                        <td class="border border-black px-2 py-1 bg-cyan-100 font-bold w-1/4">CONTROL NO.</td>
-                        <td class="border border-black px-2 py-1 font-mono font-bold">${isRP ? 'RP-2026-001' : 'VF-2026-001'}</td>
-                    </tr>
-                    <tr>
-                        <td class="border border-black px-2 py-1 bg-cyan-100 font-bold">FROM</td>
-                        <td class="border border-black px-2 py-1">${defaultFrom}</td>
-                        <td class="border border-black px-2 py-1 bg-cyan-100 font-bold">ISSUED DATE</td>
-                        <td class="border border-black px-2 py-1">15 Jul 26</td>
-                    </tr>
-                    <tr>
-                        <td class="border border-black px-2 py-1 bg-cyan-100 font-bold">SUBJ.</td>
-                        <td class="border border-black px-2 py-1">${isRP ? 'QAP Incoming inspection' : 'OSA'}</td>
-                        <td class="border border-black px-2 py-1 bg-cyan-100 font-bold">ISSUE BY</td>
-                        <td class="border border-black px-2 py-1 text-blue-700 font-bold">KOMSON N.</td>
-                    </tr>
-                </table>
-
-                <div class="border border-slate-300 bg-slate-50 p-3 rounded text-center text-[10px] text-slate-400 font-medium mb-3">
-                    [ ส่วนเนื้อหาและตารางอาการเสีย รายละเอียดชิ้นส่วน และมาตรการแก้ไข ]
-                </div>
-
-                <!-- Bottom Footer -->
-                <div class="flex justify-between items-center pt-2 border-t border-slate-300 text-[8.5px] font-bold text-slate-600">
-                    <span>${revision}</span>
-                    <span class="truncate max-w-[240px]">${curFooter}</span>
-                </div>
-            </div>
-            `;
-        } else {
-            // 8D Preview
-            previewHtml = `
-            <div class="bg-white text-slate-900 p-4 rounded-lg shadow-sm border border-slate-300 text-[10px] font-sans flex flex-col justify-between min-h-[360px]">
-                <div>
-                    <!-- 8D Header -->
-                    <div class="flex justify-between items-start mb-2">
-                        <h2 class="text-2xl font-black tracking-tight text-black">${d8Title}</h2>
-                        <div class="bg-amber-100 border border-amber-300 px-2.5 py-1 text-rose-700 font-extrabold text-[9px] max-w-[200px] leading-tight rounded">
-                            ${d8Warning}
-                        </div>
-                    </div>
-
-                    <!-- Accent Line -->
-                    <div class="w-full h-1.5 rounded-full mb-3" style="background-color: ${brandColor};"></div>
-
-                    <!-- Type Tag Box -->
-                    <div class="flex justify-end mb-3">
-                        <div class="border border-black px-3 py-1 bg-white font-black text-[10px] flex items-center gap-3">
-                            <span class="flex items-center gap-1">
-                                <span class="w-3 h-3 bg-black text-white inline-flex items-center justify-center font-bold text-[9px]">✓</span>
-                                ${d8TagRp}
-                            </span>
-                            <span class="flex items-center gap-1">
-                                <span class="w-3 h-3 border border-black inline-block"></span>
-                                ${d8TagVf}
-                            </span>
-                        </div>
-                    </div>
-
-                    <!-- Problem Title -->
-                    <div class="mb-3">
-                        <span class="text-[9px] font-extrabold text-slate-400 uppercase">PROBLEM :</span>
-                        <p class="text-xs font-black text-slate-900 mt-0.5">Found defect Scratch on ASM-PL-COVER</p>
-                    </div>
-
-                    <!-- Approvals Table Snippet -->
-                    <div class="flex justify-end mb-3">
-                        <table class="border-collapse border border-black text-center text-[9px] w-64">
-                            <tr class="bg-blue-200 font-black">
-                                <td colspan="2" class="border border-black py-0.5 uppercase">${d8SuppLabel}</td>
-                                <td colspan="2" class="border border-black py-0.5 uppercase">${d8CompLabel}</td>
-                            </tr>
-                            <tr class="bg-slate-100 font-bold">
-                                <td class="border border-black py-0.5 w-1/4">Confirmed</td>
-                                <td class="border border-black py-0.5 w-1/4">Approved</td>
-                                <td class="border border-black py-0.5 w-1/4">Confirmed</td>
-                                <td class="border border-black py-0.5 w-1/4">Approved</td>
-                            </tr>
-                            <tr class="h-6">
-                                <td class="border border-black"></td>
-                                <td class="border border-black"></td>
-                                <td class="border border-black"></td>
-                                <td class="border border-black"></td>
-                            </tr>
-                        </table>
-                    </div>
-                </div>
-
-                <!-- 8D Slide Footer -->
-                <div class="pt-2 border-t border-slate-200 flex justify-between items-center text-[9.5px]">
-                    <div class="w-20 h-5 flex items-center">
-                        ${(showLogo8d && logoUrl) ? `<img src="${logoUrl}" alt="Logo" class="max-h-5 max-w-full object-contain block" onerror="this.style.display='none'">` : `<span class="font-bold font-serif italic text-blue-900">${compShort}</span>`}
-                    </div>
-                    <div class="text-slate-400 font-bold tracking-widest uppercase text-[8.5px]">
-                        ${d8Footer}
-                    </div>
-                    <div class="font-bold text-slate-700">1 / 16</div>
-                </div>
-            </div>
-            `;
-        }
-
-        previewBox.innerHTML = previewHtml;
-    }
-
-    function renderSettingsForm(container) {
-        if (!container) return;
-        const s = _settings;
-
-        container.innerHTML = `
-        <div class="space-y-4">
-            <!-- Top Header Banner & Actions -->
-            <div class="bg-gradient-to-r from-blue-900 via-indigo-900 to-slate-900 text-white p-4 rounded-xl shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3 border border-blue-800/60">
-                <div>
-                    <div class="flex items-center gap-2">
-                        <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-blue-500/30 text-blue-200 border border-blue-400/40 uppercase">Template Master</span>
-                        <h3 class="text-sm font-black text-white tracking-wide flex items-center gap-1.5">
-                            📑 ระบบจัดการเทมเพลตเอกสาร (Document Template & Branding)
-                        </h3>
-                    </div>
-                    <p class="text-xs text-blue-200/80 mt-1">
-                        กำหนดชื่อองค์กร, แผนก, โลโก้, Header และ Footer ของรายงาน 8D และ VF/RP ได้โดยตรง ข้อมูลซิงค์สู่ระบบคลาวด์แบบเรียลไทม์
-                    </p>
-                </div>
-                <div class="flex items-center gap-2 shrink-0">
-                    <button type="button" onclick="WapDocTemplate.resetToDefaults()" 
-                            class="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800/80 hover:bg-slate-700 text-slate-200 border border-slate-600 transition-all flex items-center gap-1.5 cursor-pointer shadow-xs active:scale-95">
-                        <svg width="13" height="13" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
-                        คืนค่าเริ่มต้น
-                    </button>
-                    <button type="button" onclick="WapDocTemplate.saveSettingsFromForm()" 
-                            class="px-4 py-1.5 rounded-lg text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white border border-blue-400 transition-all flex items-center gap-1.5 cursor-pointer shadow-md shadow-blue-500/20 active:scale-95">
-                        <svg width="13" height="13" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path d="M5 13l4 4L19 7"/></svg>
-                        บันทึกการตั้งค่าเทมเพลต
-                    </button>
-                </div>
-            </div>
-
-            <!-- Main Grid: Form Inputs (Left) and Live Preview (Right) -->
-            <div class="grid grid-cols-1 xl:grid-cols-12 gap-4">
-                
-                <!-- Left Column: Form Controls (7 cols) -->
-                <div class="xl:col-span-7 space-y-4">
-                    
-                    <!-- Section 1: Company & Logo Card -->
-                    <div class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700/80 p-4 shadow-2xs space-y-3">
-                        <div class="flex items-center justify-between border-b border-slate-100 dark:border-slate-700 pb-2.5">
-                            <div class="flex items-center gap-2">
-                                <span class="w-6 h-6 rounded-lg bg-blue-50 dark:bg-blue-900/50 text-blue-600 dark:text-blue-300 flex items-center justify-center font-bold text-xs">🏢</span>
-                                <h4 class="text-xs font-black uppercase text-slate-800 dark:text-slate-100">ข้อมูลองค์กรและโลโก้ (Company & Logo)</h4>
-                            </div>
-                            <span class="text-[10px] text-slate-400 font-medium">GLOBAL BRANDING</span>
-                        </div>
-
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <div class="sm:col-span-2">
-                                <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                                    ชื่อบริษัทภาษาอังกฤษ (Company Name EN - แสดงในหัวเอกสาร) <span class="text-rose-500">*</span>
-                                </label>
-                                <input type="text" id="tpl-input-comp-en" value="${s.company_name_en || ''}" oninput="WapDocTemplate.updateLivePreview()" 
-                                       class="w-full h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-100 font-semibold focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none">
-                            </div>
-
-                            <div>
-                                <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                                    ชื่อบริษัทภาษาไทย (Company Name TH)
-                                </label>
-                                <input type="text" id="tpl-input-comp-th" value="${s.company_name_th || ''}" oninput="WapDocTemplate.updateLivePreview()" 
-                                       class="w-full h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none">
-                            </div>
-
-                            <div>
-                                <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                                    ชื่อย่อ / รหัสหน่วยงาน (Short Name เช่น CTC, Carrier)
-                                </label>
-                                <input type="text" id="tpl-input-comp-short" value="${s.company_short_name || ''}" oninput="WapDocTemplate.updateLivePreview()" 
-                                       class="w-full h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-100 font-semibold focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none">
-                            </div>
-
-                            <div>
-                                <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                                    ชื่อฝ่าย / แผนก (Department)
-                                </label>
-                                <input type="text" id="tpl-input-dept" value="${s.department_name || ''}" oninput="WapDocTemplate.updateLivePreview()" 
-                                       class="w-full h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none">
-                            </div>
-
-                            <div>
-                                <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                                    หน่วยงานผู้ส่งเริ่มต้น (FROM ในรายงาน เช่น [ SQ ] / SQE)
-                                </label>
-                                <input type="text" id="tpl-input-from" value="${s.default_from_dept || ''}" oninput="WapDocTemplate.updateLivePreview()" 
-                                       class="w-full h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none">
-                            </div>
-
-                            <div class="sm:col-span-2">
-                                <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                                    สีประจำองค์กร / เส้นขอบ (Brand Accent Color)
-                                </label>
-                                <div class="flex items-center gap-2">
-                                    <input type="color" id="tpl-input-brand-color-picker" value="${s.brand_accent_color || '#003366'}" 
-                                           onchange="document.getElementById('tpl-input-brand-color').value = this.value; WapDocTemplate.updateLivePreview()" 
-                                           class="w-8 h-8 rounded border border-slate-300 cursor-pointer p-0.5 bg-white shrink-0">
-                                    <input type="text" id="tpl-input-brand-color" value="${s.brand_accent_color || '#003366'}" 
-                                           oninput="document.getElementById('tpl-input-brand-color-picker').value = this.value; WapDocTemplate.updateLivePreview()" 
-                                           class="flex-1 h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-mono font-bold text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none">
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- Logo Section -->
-                        <div class="pt-3 border-t border-slate-100 dark:border-slate-700 space-y-2.5">
-                            <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                                โลโก้บริษัท (Company Logo)
-                            </label>
-                            
-                            <div class="flex flex-col sm:flex-row items-start sm:items-center gap-3">
-                                <div class="w-32 h-12 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 flex items-center justify-center p-1 overflow-hidden shrink-0 shadow-2xs">
-                                    <img id="tpl-logo-preview-img" src="${s.company_logo_data || s.company_logo_url || ''}" 
-                                         class="${(s.company_logo_data || s.company_logo_url) ? '' : 'hidden'} max-h-full max-w-full object-contain" 
-                                         alt="Logo Preview" onerror="this.classList.add('hidden')">
-                                    <span id="tpl-logo-empty-txt" class="${(s.company_logo_data || s.company_logo_url) ? 'hidden' : ''} text-[10px] text-slate-400 font-medium">ไม่มีโลโก้</span>
-                                </div>
-                                
-                                <div class="flex-1 w-full space-y-2">
-                                    <div class="flex items-center gap-2">
-                                        <label class="px-3 py-1.5 rounded-lg text-xs font-bold bg-blue-50 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-700/80 hover:bg-blue-100 transition-all cursor-pointer inline-flex items-center gap-1.5 active:scale-95 shadow-2xs">
-                                            <svg width="13" height="13" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-                                            📁 เลือกไฟล์รูปภาพโลโก้
-                                            <input type="file" id="tpl-file-logo" accept="image/*" class="hidden" onchange="WapDocTemplate.handleLogoUpload(this)">
-                                        </label>
-                                        ${(s.company_logo_data) ? `
-                                        <button type="button" onclick="WapDocTemplate.clearUploadedLogo()" class="text-[11px] font-bold text-rose-600 hover:text-rose-700 cursor-pointer">
-                                            ลบรูปอัปโหลด
-                                        </button>` : ''}
-                                    </div>
-                                    <input type="text" id="tpl-input-logo-url" value="${s.company_logo_url || ''}" placeholder="หรือกรอก URL โลโก้..." oninput="WapDocTemplate.updateLivePreview()" 
-                                           class="w-full h-7 px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[11px] text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none">
-                                </div>
-                            </div>
-
-                            <div class="flex flex-wrap items-center gap-4 pt-1 text-xs">
-                                <label class="flex items-center gap-2 cursor-pointer font-bold text-slate-700 dark:text-slate-300">
-                                    <input type="checkbox" id="tpl-check-logo-vfrp" ${s.show_logo_vfrp !== false ? 'checked' : ''} onchange="WapDocTemplate.updateLivePreview()" 
-                                           class="rounded border-slate-300 text-blue-600 focus:ring-blue-500 w-4 h-4">
-                                    แสดงโลโก้ในหัวรายงาน VF / RP
-                                </label>
-                                <label class="flex items-center gap-2 cursor-pointer font-bold text-slate-700 dark:text-slate-300">
-                                    <input type="checkbox" id="tpl-check-logo-8d" ${s.show_logo_8d !== false ? 'checked' : ''} onchange="WapDocTemplate.updateLivePreview()" 
-                                           class="rounded border-slate-300 text-blue-600 focus:ring-blue-500 w-4 h-4">
-                                    แสดงโลโก้ในสไลด์และ Footer 8D
-                                </label>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Section 2: VF & RP Report Card -->
-                    <div class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700/80 p-4 shadow-2xs space-y-3">
-                        <div class="flex items-center justify-between border-b border-slate-100 dark:border-slate-700 pb-2.5">
-                            <div class="flex items-center gap-2">
-                                <span class="w-6 h-6 rounded-lg bg-emerald-50 dark:bg-emerald-900/50 text-emerald-600 dark:text-emerald-300 flex items-center justify-center font-bold text-xs">📑</span>
-                                <h4 class="text-xs font-black uppercase text-slate-800 dark:text-slate-100">เทมเพลตรายงาน VF & RP (Vendor Failure & Rejection)</h4>
-                            </div>
-                            <span class="text-[10px] text-slate-400 font-medium">OFFICIAL FORMAT</span>
-                        </div>
-
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <div>
-                                <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                                    รหัสหัวกระดาษ VF (Format Header)
-                                </label>
-                                <input type="text" id="tpl-input-vf-header" value="${s.vf_format_header || ''}" oninput="WapDocTemplate.updateLivePreview()" 
-                                       class="w-full h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-mono text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none">
-                            </div>
-
-                            <div>
-                                <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                                    หัวข้อแบนเนอร์หลัก VF (Banner Title)
-                                </label>
-                                <input type="text" id="tpl-input-vf-title" value="${s.vf_banner_title || ''}" oninput="WapDocTemplate.updateLivePreview()" 
-                                       class="w-full h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-black text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none">
-                            </div>
-
-                            <div>
-                                <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                                    รหัสหัวกระดาษ RP (Format Header)
-                                </label>
-                                <input type="text" id="tpl-input-rp-header" value="${s.rp_format_header || ''}" oninput="WapDocTemplate.updateLivePreview()" 
-                                       class="w-full h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-mono text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none">
-                            </div>
-
-                            <div>
-                                <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                                    หัวข้อแบนเนอร์หลัก RP (Banner Title)
-                                </label>
-                                <input type="text" id="tpl-input-rp-title" value="${s.rp_banner_title || ''}" oninput="WapDocTemplate.updateLivePreview()" 
-                                       class="w-full h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-black text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none">
-                            </div>
-
-                            <div>
-                                <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                                    ระยะเวลาจัดเก็บเอกสาร (Retention Period)
-                                </label>
-                                <input type="text" id="tpl-input-retention" value="${s.doc_retention || ''}" oninput="WapDocTemplate.updateLivePreview()" 
-                                       class="w-full h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none">
-                            </div>
-
-                            <div>
-                                <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                                    หมายเลขการทบทวน (Revision Text ท้ายกระดาษ)
-                                </label>
-                                <input type="text" id="tpl-input-revision" value="${s.revision_text || ''}" oninput="WapDocTemplate.updateLivePreview()" 
-                                       class="w-full h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none">
-                            </div>
-
-                            <div class="sm:col-span-2">
-                                <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                                    ข้อความท้ายกระดาษ VF (Footer Text)
-                                </label>
-                                <input type="text" id="tpl-input-vf-footer" value="${s.vf_footer_text || ''}" oninput="WapDocTemplate.updateLivePreview()" 
-                                       class="w-full h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none">
-                            </div>
-
-                            <div class="sm:col-span-2">
-                                <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                                    ข้อความท้ายกระดาษ RP (Footer Text)
-                                </label>
-                                <input type="text" id="tpl-input-rp-footer" value="${s.rp_footer_text || ''}" oninput="WapDocTemplate.updateLivePreview()" 
-                                       class="w-full h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none">
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Section 3: 8D Report Card -->
-                    <div class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700/80 p-4 shadow-2xs space-y-3">
-                        <div class="flex items-center justify-between border-b border-slate-100 dark:border-slate-700 pb-2.5">
-                            <div class="flex items-center gap-2">
-                                <span class="w-6 h-6 rounded-lg bg-indigo-50 dark:bg-indigo-900/50 text-indigo-600 dark:text-indigo-300 flex items-center justify-center font-bold text-xs">📊</span>
-                                <h4 class="text-xs font-black uppercase text-slate-800 dark:text-slate-100">เทมเพลตรายงาน 8D Report (8D Presentation)</h4>
-                            </div>
-                            <span class="text-[10px] text-slate-400 font-medium">8D STANDARD</span>
-                        </div>
-
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <div>
-                                <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                                    หัวข้อหน้าปก 8D (Main Title)
-                                </label>
-                                <input type="text" id="tpl-input-8d-title" value="${s.eight_d_title || ''}" oninput="WapDocTemplate.updateLivePreview()" 
-                                       class="w-full h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-black text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none">
-                            </div>
-
-                            <div>
-                                <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                                    ข้อความท้ายสไลด์ (Footer / Confidentiality)
-                                </label>
-                                <input type="text" id="tpl-input-8d-footer" value="${s.eight_d_footer_text || ''}" oninput="WapDocTemplate.updateLivePreview()" 
-                                       class="w-full h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none">
-                            </div>
-
-                            <div class="sm:col-span-2">
-                                <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                                    กล่องแจ้งเตือนคำแนะนำซัพพลายเออร์ (Supplier Guidance Warning Box)
-                                </label>
-                                <input type="text" id="tpl-input-8d-warning" value="${s.eight_d_warning || ''}" oninput="WapDocTemplate.updateLivePreview()" 
-                                       class="w-full h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs text-rose-600 font-semibold focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none">
-                            </div>
-
-                            <div>
-                                <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                                    ข้อความประเภท RP (เช่น [IQC Rejected, RP])
-                                </label>
-                                <input type="text" id="tpl-input-8d-tag-rp" value="${s.eight_d_tag_rp || ''}" oninput="WapDocTemplate.updateLivePreview()" 
-                                       class="w-full h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none">
-                            </div>
-
-                            <div>
-                                <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                                    ข้อความประเภท VF (เช่น [Line claim, VF])
-                                </label>
-                                <input type="text" id="tpl-input-8d-tag-vf" value="${s.eight_d_tag_vf || ''}" oninput="WapDocTemplate.updateLivePreview()" 
-                                       class="w-full h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none">
-                            </div>
-
-                            <div>
-                                <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                                    หัวตารางส่วนซัพพลายเออร์ส่ง (เช่น Suppliers submit)
-                                </label>
-                                <input type="text" id="tpl-input-8d-supp-label" value="${s.eight_d_supplier_label || ''}" oninput="WapDocTemplate.updateLivePreview()" 
-                                       class="w-full h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none">
-                            </div>
-
-                            <div>
-                                <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                                    หัวตารางส่วนบริษัทตรวจสอบ (เช่น CTC confirm)
-                                </label>
-                                <input type="text" id="tpl-input-8d-comp-label" value="${s.eight_d_company_label || ''}" oninput="WapDocTemplate.updateLivePreview()" 
-                                       class="w-full h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none">
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Right Column: Live Interactive Preview (5 cols) -->
-                <div class="xl:col-span-5 flex flex-col gap-3">
-                    <div class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700/80 p-4 shadow-2xs flex-1 flex flex-col">
-                        
-                        <div class="flex items-center justify-between border-b border-slate-100 dark:border-slate-700 pb-2.5 mb-3">
-                            <div class="flex items-center gap-2">
-                                <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                                <h4 class="text-xs font-black uppercase text-slate-800 dark:text-slate-100">ตัวอย่างเอกสารสด (Live Preview)</h4>
-                            </div>
-                            
-                            <!-- Preview Switcher -->
-                            <div class="flex items-center bg-slate-100 dark:bg-slate-900 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700">
-                                <button type="button" onclick="WapDocTemplate.setPreviewTab('vf')" id="tpl-preview-btn-vf" 
-                                        class="px-2.5 py-1 rounded-md text-[10.5px] font-bold ${_activePreviewTab === 'vf' ? 'bg-white dark:bg-slate-800 text-blue-600 dark:text-blue-400 shadow-2xs border border-slate-200 dark:border-slate-700' : 'text-slate-500'}">
-                                    VF
-                                </button>
-                                <button type="button" onclick="WapDocTemplate.setPreviewTab('rp')" id="tpl-preview-btn-rp" 
-                                        class="px-2.5 py-1 rounded-md text-[10.5px] font-bold ${_activePreviewTab === 'rp' ? 'bg-white dark:bg-slate-800 text-blue-600 dark:text-blue-400 shadow-2xs border border-slate-200 dark:border-slate-700' : 'text-slate-500'}">
-                                    RP
-                                </button>
-                                <button type="button" onclick="WapDocTemplate.setPreviewTab('8d')" id="tpl-preview-btn-8d" 
-                                        class="px-2.5 py-1 rounded-md text-[10.5px] font-bold ${_activePreviewTab === '8d' ? 'bg-white dark:bg-slate-800 text-blue-600 dark:text-blue-400 shadow-2xs border border-slate-200 dark:border-slate-700' : 'text-slate-500'}">
-                                    8D
-                                </button>
-                            </div>
-                        </div>
-
-                        <!-- Preview Box Canvas Container -->
-                        <div id="tpl-live-preview-box" class="flex-1 bg-slate-100 dark:bg-slate-900/60 p-3 rounded-lg border border-slate-200 dark:border-slate-700/60 overflow-y-auto max-h-[580px] custom-scrollbar">
-                            <!-- JavaScript dynamically updates live preview -->
-                        </div>
-
-                        <!-- Quick Preview Action Links -->
-                        <div class="mt-3 pt-3 border-t border-slate-100 dark:border-slate-700 flex items-center justify-between text-xs">
-                            <span class="text-[10px] text-slate-400">คลิกทดสอบหน้าจริง</span>
-                            <div class="flex items-center gap-2">
-                                <button type="button" onclick="if(typeof switchPage === 'function') switchPage('cases')" class="text-blue-600 dark:text-blue-400 hover:underline font-bold text-[11px] cursor-pointer">
-                                    เปิดดู 8D
-                                </button>
-                                <span class="text-slate-300">•</span>
-                                <button type="button" onclick="if(typeof switchPage === 'function') switchPage('cases')" class="text-blue-600 dark:text-blue-400 hover:underline font-bold text-[11px] cursor-pointer">
-                                    เปิดดู VF/RP
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </div>
-        `;
-
-        updateLivePreview();
-    }
-
-    return {
-        init,
-        getSettings,
-        saveSettings,
-        saveSettingsFromForm,
-        resetToDefaults,
-        handleLogoUpload,
-        clearUploadedLogo,
-        setPreviewTab,
-        updateLivePreview,
-        renderSettingsForm,
-        onRemoteUpdate
-    };
-})();
-window.WapDocTemplate = WapDocTemplate;
-
-// Auto-boot settings
-if (typeof window !== 'undefined') {
-    WapDocTemplate.init().catch(() => {});
-}
 
 /**
  * ═══════════════════════════════════════════════════════
@@ -28624,7 +26191,7 @@ safeSaveLocalMasterData(_data.system); // บันทึกลงเครื�
             ];
         } else if (_currentTab === 'system') {
             kpis = [
-                { t: "SYSTEM VER.", v: "5.6.0", c: "cyan", icon: "🚀" },
+                { t: "SYSTEM VER.", v: "1.0.5", c: "cyan", icon: "🚀" },
                 { t: "SERVER NODES", v: "7 ONLINE", c: "emerald", icon: "🌐" },
                 { t: "LATENCY", v: "12ms", c: "emerald", icon: "⚡" }
             ];
@@ -28738,7 +26305,6 @@ safeSaveLocalMasterData(_data.system); // บันทึกลงเครื�
         
         const fileName = (file.name || '').toLowerCase();
         const isJson = fileName.endsWith('.json') || (file.type && file.type.includes('json'));
-        const isExcel = fileName.endsWith('.xlsx') || fileName.endsWith('.xls');
         
         if (isJson) {
             const reader = new FileReader();
@@ -28752,19 +26318,6 @@ safeSaveLocalMasterData(_data.system); // บันทึกลงเครื�
                 }
             };
             reader.readAsText(file, 'UTF-8');
-        } else if (isExcel && typeof XLSX !== 'undefined') {
-            try {
-                const buffer = await file.arrayBuffer();
-                const data = new Uint8Array(buffer);
-                const workbook = XLSX.read(data, { type: 'array', cellDates: true });
-                const firstSheetName = workbook.SheetNames[0];
-                const worksheet = workbook.Sheets[firstSheetName];
-                const csvText = XLSX.utils.sheet_to_csv(worksheet);
-                await processCSVUniversalImport(csvText, file.name);
-            } catch (err) {
-                console.error("Excel Import Error:", err);
-                toast("❌ เกิดข้อผิดพลาดในการอ่านไฟล์ Excel: " + (err.message || err), "error");
-            }
         } else {
             const reader = new FileReader();
             reader.onload = async function(e) {
@@ -32620,9 +30173,63 @@ window.onVfDocVendorCodeChange = function(el) {
     }
 };
 
-// ซิงค์สถานะ Maintenance Mode ผ่านระบบ Heartbeat รวมศูนย์ (Zero Database Waste)
+// ตรวจสอบ Maintenance Mode ทุกๆ 1 นาที และเมื่อโหลดหน้าจอ
 async function syncMaintenanceStatus() {
-    return executeSystemHeartbeat(true);
+    try {
+        const sb = (typeof getSupabase === 'function' ? getSupabase() : null) || sqeClient;
+        if (!sb) return;
+        const { data, error } = await sb
+            .from('system_settings')
+            .select('*')
+            .eq('id', 'global_config')
+            .maybeSingle();
+
+        const mtxView = document.getElementById('maintenance-view');
+        if (error || !data) {
+            if (mtxView && !window.adminBypass) {
+                mtxView.classList.add('hidden-view');
+                mtxView.style.display = 'none';
+            }
+            return;
+        }
+
+        const isMtx = !!(data.is_maintenance_active || (data.data && data.data.is_maintenance_active));
+        
+        // เงื่อนไข: ถ้าเปิดโหมดปรับปรุง และผู้ใช้ไม่ใช่ Natthawut (Master Admin)
+        const isMaster = S && S.currentUser && S.currentUser.toLowerCase() === 'natthawut.chaising@carrier.com';
+
+        if (isMtx && !isMaster && !window.adminBypass) {
+            if (mtxView) {
+                mtxView.classList.remove('hidden-view');
+                mtxView.style.display = 'flex';
+            }
+            // ถ้า User ล็อกอินค้างอยู่ ให้บังคับ Logout ล่องหน (ไม่เคลียร์ Session เผื่อ Admin เปิดระบบกลับมา)
+            const dash = document.getElementById('dashboard-view');
+            if (dash) dash.classList.add('hidden-view');
+        } else {
+            if (mtxView) {
+                mtxView.classList.add('hidden-view');
+                mtxView.style.display = 'none';
+            }
+            // ถ้า Master Admin เข้ามา หรือระบบเปิดปกติ ให้เช็คสถานะการล็อกอินเดิม
+            if (S && S.isLoggedIn) {
+                const dash = document.getElementById('dashboard-view');
+                if (dash) dash.classList.remove('hidden-view');
+            }
+        }
+        
+        // อัปเดตสถานะปุ่มในหน้า Admin (ถ้าเปิดอยู)
+        const mtxToggle = document.getElementById('admin-mtx-toggle');
+        if (mtxToggle) mtxToggle.checked = isMtx;
+
+    } catch (err) {
+        console.error("Maintenance Sync Error:", err);
+        const mtxView = document.getElementById('maintenance-view');
+        if (mtxView && !window.adminBypass) {
+            mtxView.classList.add('hidden-view');
+            mtxView.style.display = 'none';
+        }
+    }
 }
 
 // ฟังก์ชันให้ Admin ปลดล็อคหน้า Maintenance เพื่อไปหน้า Login
@@ -32649,6 +30256,11 @@ function unlockMaintenanceForAdmin() {
     if (typeof toast === 'function') toast("🔓 โหมดเข้าใช้งานพิเศษสำหรับผู้ดูแลระบบ", "info");
 }
 
+
+
+
+// รันตรวจสอบทุก 60 วินาที
+setInterval(syncMaintenanceStatus, 60000);
 // ลงทะเบียน Global
 window.WapAdminSystem = WapAdminSystem;
 window.triggerCSVImport = function() {
@@ -33026,28 +30638,11 @@ const LocalBackupSystem = (function() {
                 </tr>
             `;
         } else {
-            historyHtml = history.map(h => {
-                const isWeekly = String(h.type || '').includes('weekly');
-                const isAuto = String(h.type || '').startsWith('auto');
-                let dotColor = 'bg-amber-400';
-                let badgeClass = 'bg-amber-950 text-amber-400 border border-amber-500/30';
-                let typeLabel = 'Manual';
-
-                if (isWeekly) {
-                    dotColor = 'bg-indigo-400';
-                    badgeClass = 'bg-indigo-950 text-indigo-300 border border-indigo-500/30';
-                    typeLabel = isAuto ? 'Auto Weekly (7D)' : 'Weekly CSV+Img';
-                } else if (isAuto) {
-                    dotColor = 'bg-cyan-400';
-                    badgeClass = 'bg-cyan-950 text-cyan-400 border border-cyan-500/30';
-                    typeLabel = 'Auto Daily';
-                }
-
-                return `
+            historyHtml = history.map(h => `
                 <tr class="border-b border-slate-800/60 hover:bg-slate-800/40 transition-colors">
                     <td class="py-2.5 px-3 text-[11px] font-bold text-slate-300">
                         <div class="flex items-center gap-1.5">
-                            <span class="w-1.5 h-1.5 rounded-full ${dotColor}"></span>
+                            <span class="w-1.5 h-1.5 rounded-full ${h.type === 'auto_daily' ? 'bg-cyan-400' : 'bg-amber-400'}"></span>
                             <span>${h.date} ${h.time || ''}</span>
                         </div>
                     </td>
@@ -33055,16 +30650,15 @@ const LocalBackupSystem = (function() {
                         ${h.filename}
                     </td>
                     <td class="py-2.5 px-3 text-[10px] font-bold text-slate-400">
-                        <span class="px-2 py-0.5 rounded-full ${badgeClass}">
-                            ${typeLabel}
+                        <span class="px-2 py-0.5 rounded-full ${h.type === 'auto_daily' ? 'bg-cyan-950 text-cyan-400 border border-cyan-500/30' : 'bg-amber-950 text-amber-400 border border-amber-500/30'}">
+                            ${h.type === 'auto_daily' ? 'Auto Daily' : 'Manual'}
                         </span>
                     </td>
                     <td class="py-2.5 px-3 text-[10px] font-mono text-right text-emerald-400 font-bold">
-                        ${h.sizeKb || h.sizeMb || '-'}
+                        ${h.sizeKb || '-'}
                     </td>
                 </tr>
-            `;
-            }).join('');
+            `).join('');
         }
 
         const modalHtml = `
@@ -33125,100 +30719,40 @@ const LocalBackupSystem = (function() {
                             </div>
                         </div>
 
-                        <!-- Weekly Automated CSV & Images Backup System Card -->
-                        <div class="bg-gradient-to-br from-indigo-950/80 via-slate-900 to-cyan-950/80 border border-indigo-500/50 rounded-2xl p-4 sm:p-5 shadow-xl space-y-3.5">
-                            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-indigo-500/30 pb-3">
-                                <div class="flex items-center gap-2.5">
-                                    <div class="w-8 h-8 rounded-xl bg-indigo-500/20 text-indigo-400 border border-indigo-500/40 flex items-center justify-center font-black">
-                                        📦
-                                    </div>
-                                    <div>
-                                        <div class="flex items-center gap-2">
-                                            <span class="text-xs font-black text-white tracking-wide uppercase">WEEKLY AUTO-BACKUP (CSV + IMAGES)</span>
-                                            <span class="text-[9px] font-mono px-2 py-0.5 rounded-full bg-indigo-950 text-indigo-300 border border-indigo-500/40">7-DAY CYCLE</span>
-                                        </div>
-                                        <p class="text-[10.5px] text-slate-300 mt-0.5">สำรอง CSV ของงานแต่ละคนทุกหน้าอย่างละเอียด + ดึงรูปภาพหลักฐานทั้งหมดลง ZIP อัตโนมัติ</p>
-                                    </div>
-                                </div>
-                                <div class="flex items-center gap-2.5 bg-slate-900/90 px-3 py-1.5 rounded-xl border border-indigo-500/30 self-start sm:self-auto">
-                                    <span class="text-[9.5px] font-bold text-slate-300 uppercase">Auto Weekly</span>
-                                    <label class="relative inline-flex items-center cursor-pointer">
-                                        <input type="checkbox" id="toggle-auto-weekly-backup" class="sr-only peer" ${typeof WeeklyAutomatedBackupSystem !== 'undefined' && WeeklyAutomatedBackupSystem.isEnabled() ? 'checked' : ''} onchange="WeeklyAutomatedBackupSystem.setEnabled(this.checked)" title="Auto Weekly Backup Toggle">
-                                        <div class="w-8 h-4 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-slate-400 after:border after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-indigo-600 border border-slate-700"></div>
-                                    </label>
-                                </div>
-                            </div>
-
-                            <!-- Timing Status -->
-                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] font-mono bg-black/40 p-2.5 rounded-xl border border-slate-800">
-                                <div class="flex items-center gap-1.5 text-slate-300">
-                                    <span class="text-indigo-400 font-bold">📅 สำรองล่าสุด:</span>
-                                    <span>${typeof WeeklyAutomatedBackupSystem !== 'undefined' ? WeeklyAutomatedBackupSystem.getLastRunTimeDisplay() : '-'}</span>
-                                </div>
-                                <div class="flex items-center gap-1.5 text-slate-300">
-                                    <span class="text-cyan-400 font-bold">⏳ รอบถัดไป:</span>
-                                    <span>${typeof WeeklyAutomatedBackupSystem !== 'undefined' ? WeeklyAutomatedBackupSystem.getNextRunTimeDisplay() : '-'}</span>
-                                </div>
-                            </div>
-
-                            <!-- Action Buttons for Weekly System -->
-                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                                <button onclick="WeeklyAutomatedBackupSystem.executeWeeklyBackup({ includeImages: true })" class="p-2.5 bg-gradient-to-r from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white rounded-xl flex items-center justify-center gap-2 font-bold text-xs shadow-lg shadow-indigo-950/50 active:scale-95 transition-all">
-                                    <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5"><path d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
-                                    <span>⚡ สำรองสัปดาห์นี้ทันที (CSV ทุกคน + รูปภาพครบ)</span>
-                                </button>
-                                <button onclick="WeeklyAutomatedBackupSystem.executeWeeklyBackup({ includeImages: false })" class="p-2.5 bg-slate-800/90 hover:bg-slate-800 text-indigo-300 hover:text-white border border-indigo-500/30 rounded-xl flex items-center justify-center gap-2 font-bold text-xs active:scale-95 transition-all">
-                                    <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
-                                    <span>📊 ส่งออกเฉพาะไฟล์ CSV ทุกคน (ZIP)</span>
-                                </button>
-                            </div>
-                        </div>
-
-                        <!-- Action Grid (Export CSV + Images / Import CSV / Export JSON / Import JSON / Excel) -->
-                        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                        <!-- Action Grid (Export / Import / Excel) -->
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
                             
-                            <!-- Button 1: Export CSV with Images -->
-                            <button onclick="exportAllDataWithImagesToCSV()" class="p-3 bg-gradient-to-br from-emerald-950/90 to-slate-900 border border-emerald-500/40 hover:border-emerald-400 rounded-2xl flex flex-col items-center text-center gap-1.5 group transition-all active:scale-95 shadow-lg shadow-emerald-950/50">
-                                <div class="w-8 h-8 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center group-hover:scale-110 transition-transform">
-                                    <svg width="17" height="17" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5"><path d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+                            <!-- Button 1: Export JSON Now -->
+                            <button onclick="LocalBackupSystem.executeBackup(true)" class="p-3.5 bg-gradient-to-br from-cyan-950/80 to-slate-900 border border-cyan-500/40 hover:border-cyan-400 rounded-2xl flex flex-col items-center text-center gap-2 group transition-all active:scale-95 shadow-lg shadow-cyan-950/50">
+                                <div class="w-9 h-9 rounded-xl bg-cyan-500/20 text-cyan-400 flex items-center justify-center group-hover:scale-110 transition-transform">
+                                    <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5"><path d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
                                 </div>
                                 <div>
-                                    <span class="text-[11px] font-black text-white group-hover:text-emerald-300 block uppercase tracking-wide">Export CSV</span>
-                                    <span class="text-[8.5px] text-slate-400">สำรองทั้งระบบ + รูปภาพ</span>
+                                    <span class="text-xs font-black text-white group-hover:text-cyan-300 block uppercase tracking-wide">Backup JSON Now</span>
+                                    <span class="text-[9.5px] text-slate-400">ส่งออก State ปัจจุบันเป็น .json ทันที</span>
                                 </div>
                             </button>
 
-                            <!-- Button 2: Import CSV with Images -->
-                            <label class="p-3 bg-gradient-to-br from-teal-950/90 to-slate-900 border border-teal-500/40 hover:border-teal-400 rounded-2xl flex flex-col items-center text-center gap-1.5 group transition-all active:scale-95 shadow-lg shadow-teal-950/50 cursor-pointer">
-                                <input type="file" id="input-restore-csv-modal" accept=".csv, .xlsx, .xls, .json, text/csv, application/json" class="hidden" onchange="handleImport(event)">
-                                <div class="w-8 h-8 rounded-xl bg-teal-500/20 text-teal-400 flex items-center justify-center group-hover:scale-110 transition-transform">
-                                    <svg width="17" height="17" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5"><path d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
+                            <!-- Button 2: Import / Restore JSON -->
+                            <label class="p-3.5 bg-gradient-to-br from-emerald-950/80 to-slate-900 border border-emerald-500/40 hover:border-emerald-400 rounded-2xl flex flex-col items-center text-center gap-2 group transition-all active:scale-95 shadow-lg shadow-emerald-950/50 cursor-pointer">
+                                <input type="file" id="input-restore-json" accept=".json" class="hidden" onchange="LocalBackupSystem.handleRestoreFileInput(this)">
+                                <div class="w-9 h-9 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center group-hover:scale-110 transition-transform">
+                                    <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5"><path d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
                                 </div>
                                 <div>
-                                    <span class="text-[11px] font-black text-white group-hover:text-teal-300 block uppercase tracking-wide">Import CSV</span>
-                                    <span class="text-[8.5px] text-slate-400">นำเข้าทันทีพร้อมรูป</span>
+                                    <span class="text-xs font-black text-white group-hover:text-emerald-300 block uppercase tracking-wide">Restore State</span>
+                                    <span class="text-[9.5px] text-slate-400">นำเข้าไฟล์ JSON เพื่อกู้คืน</span>
                                 </div>
                             </label>
 
-                            <!-- Button 3: Export JSON State -->
-                            <button onclick="LocalBackupSystem.executeBackup(true)" class="p-3 bg-gradient-to-br from-cyan-950/90 to-slate-900 border border-cyan-500/40 hover:border-cyan-400 rounded-2xl flex flex-col items-center text-center gap-1.5 group transition-all active:scale-95 shadow-lg shadow-cyan-950/50">
-                                <div class="w-8 h-8 rounded-xl bg-cyan-500/20 text-cyan-400 flex items-center justify-center group-hover:scale-110 transition-transform">
-                                    <svg width="17" height="17" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/></svg>
+                            <!-- Button 3: Excel Full Backup -->
+                            <button onclick="performFullBackup()" class="p-3.5 bg-gradient-to-br from-purple-950/80 to-slate-900 border border-purple-500/40 hover:border-purple-400 rounded-2xl flex flex-col items-center text-center gap-2 group transition-all active:scale-95 shadow-lg shadow-purple-950/50">
+                                <div class="w-9 h-9 rounded-xl bg-purple-500/20 text-purple-400 flex items-center justify-center group-hover:scale-110 transition-transform">
+                                    <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5"><path d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
                                 </div>
                                 <div>
-                                    <span class="text-[11px] font-black text-white group-hover:text-cyan-300 block uppercase tracking-wide">Backup JSON</span>
-                                    <span class="text-[8.5px] text-slate-400">State สำรองทั้งหมด</span>
-                                </div>
-                            </button>
-
-                            <!-- Button 4: Excel Full Backup -->
-                            <button onclick="performFullBackup()" class="p-3 bg-gradient-to-br from-purple-950/90 to-slate-900 border border-purple-500/40 hover:border-purple-400 rounded-2xl flex flex-col items-center text-center gap-1.5 group transition-all active:scale-95 shadow-lg shadow-purple-950/50">
-                                <div class="w-8 h-8 rounded-xl bg-purple-500/20 text-purple-400 flex items-center justify-center group-hover:scale-110 transition-transform">
-                                    <svg width="17" height="17" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5"><path d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
-                                </div>
-                                <div>
-                                    <span class="text-[11px] font-black text-white group-hover:text-purple-300 block uppercase tracking-wide">Export Excel</span>
-                                    <span class="text-[8.5px] text-slate-400">สำรองทุกตาราง .xlsx</span>
+                                    <span class="text-xs font-black text-white group-hover:text-purple-300 block uppercase tracking-wide">Export Excel</span>
+                                    <span class="text-[9.5px] text-slate-400">สำรองทุกตารางเป็น .xlsx</span>
                                 </div>
                             </button>
 
@@ -33388,8 +30922,7 @@ const LocalBackupSystem = (function() {
         handleRestoreFileInput,
         updateSentinelBackupBadge,
         buildAppStateSnapshot,
-        getBackupHistory,
-        recordBackupHistory
+        getBackupHistory
     };
 })();
 
@@ -33399,732 +30932,6 @@ setInterval(() => {
         LocalBackupSystem.checkAndRunDailyBackup();
     }
 }, 1800000);
-
-/**
- * =========================================================================
- * [MODULE]: WEEKLY AUTOMATED BACKUP SYSTEM (CSV & DETAILED IMAGES)
- * =========================================================================
- * ระบบสำรองข้อมูล CSV ของงานแต่ละคนทุกหน้าอย่างละเอียด ทุกๆ อาทิตย์ อัตโนมัติ รวมถึงรูปภาพอย่างละเอียด
- * - รวบรวมรายชื่อพนักงานทุกคน
- * - สร้างไฟล์ CSV แยกตามบุคคลสำหรับทุกหน้างาน (Claims, Support Logs, 8D, Special Jobs, OT, Attendance, 5S, Skills, Calibration)
- * - Master Consolidated CSVs สำหรับภาพรวมองค์กร
- * - ดึงและบีบอัดรูปภาพหลักฐานอย่างละเอียด (Evidence Photos) จัดเก็บลงโฟลเดอร์แยกตามบุคคล
- * - สร้าง images_manifest.csv แค็ตตาล็อกรูปภาพ
- * - รวมเป็นไฟล์ ZIP ด้วย JSZip
- * - ตรวจสอบและรันอัตโนมัติทุก 7 วัน (Weekly Automated Cycle)
- */
-const WeeklyAutomatedBackupSystem = (function() {
-    const STORAGE_KEY_LAST_WEEKLY_TIME = 'carrier_auto_weekly_csv_img_backup_last_time';
-    const STORAGE_KEY_WEEKLY_ENABLED = 'carrier_auto_weekly_csv_img_backup_enabled';
-    const STORAGE_KEY_WEEKLY_HISTORY = 'carrier_weekly_csv_img_backup_history';
-    const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-
-    let _isProcessing = false;
-
-    function isEnabled() {
-        const val = localStorage.getItem(STORAGE_KEY_WEEKLY_ENABLED);
-        return val === null ? true : (val === 'true' || val === '1');
-    }
-
-    function setEnabled(enabled) {
-        localStorage.setItem(STORAGE_KEY_WEEKLY_ENABLED, enabled ? 'true' : 'false');
-        toast(enabled ? "✅ เปิดระบบสำรองข้อมูลประจำสัปดาห์อัตโนมัติแล้ว" : "⏸️ ปิดระบบสำรองข้อมูลประจำสัปดาห์อัตโนมัติแล้ว", "info");
-    }
-
-    function getLastRunTime() {
-        return parseInt(localStorage.getItem(STORAGE_KEY_LAST_WEEKLY_TIME) || '0', 10);
-    }
-
-    function getLastRunTimeDisplay() {
-        const last = getLastRunTime();
-        if (!last) return 'ยังไม่เคยสำรองข้อมูล';
-        try {
-            return new Date(last).toLocaleString('th-TH');
-        } catch (e) {
-            return new Date(last).toISOString();
-        }
-    }
-
-    function getNextRunTimeDisplay() {
-        const last = getLastRunTime();
-        if (!last) return 'ถึงกำหนดสำรองรอบแรกทันที';
-        const nextTime = last + SEVEN_DAYS_MS;
-        const diffHours = Math.round((nextTime - Date.now()) / (1000 * 60 * 60));
-        if (diffHours <= 0) return 'ถึงกำหนดสำรองข้อมูลแล้ว (วันนี้)';
-        const days = Math.floor(diffHours / 24);
-        const hrs = diffHours % 24;
-        return `ในอีก ${days > 0 ? `${days} วัน ` : ''}${hrs} ชั่วโมง (${new Date(nextTime).toLocaleDateString('th-TH')})`;
-    }
-
-    function getHistory() {
-        try {
-            return JSON.parse(localStorage.getItem(STORAGE_KEY_WEEKLY_HISTORY) || '[]');
-        } catch (e) {
-            return [];
-        }
-    }
-
-    function recordHistory(entry) {
-        try {
-            const list = getHistory();
-            list.unshift(entry);
-            if (list.length > 30) list.pop();
-            localStorage.setItem(STORAGE_KEY_WEEKLY_HISTORY, JSON.stringify(list));
-        } catch (e) {}
-    }
-
-    function toCsvString(headers, rows) {
-        const escapeCell = (val) => {
-            if (val === null || val === undefined) return '';
-            let str = String(val);
-            if (str.includes('"') || str.includes(',') || str.includes('\n') || str.includes('\r')) {
-                str = '"' + str.replace(/"/g, '""') + '"';
-            }
-            return str;
-        };
-        const headerLine = headers.map(escapeCell).join(',');
-        const dataLines = (rows || []).map(row => row.map(escapeCell).join(','));
-        return '\uFEFF' + [headerLine, ...dataLines].join('\r\n');
-    }
-
-    function getAllStaffUsers() {
-        const userSet = new Set();
-        if (S.currentUser) userSet.add(S.currentUser);
-        if (S.viewingUser) userSet.add(S.viewingUser);
-
-        try {
-            const staffRaw = localStorage.getItem('carrier_staff_members');
-            if (staffRaw) {
-                const arr = JSON.parse(staffRaw);
-                arr.forEach(s => {
-                    if (typeof s === 'string') userSet.add(s.trim());
-                    else if (s && s.email) userSet.add(s.email.trim());
-                });
-            }
-        } catch (e) {}
-
-        (S.records || []).forEach(r => {
-            const u = r.user || r.informer || r._user || r.user_id;
-            if (u) userSet.add(String(u).trim());
-        });
-
-        if (typeof WapSupportLogs !== 'undefined' && Array.isArray(WapSupportLogs._records)) {
-            WapSupportLogs._records.forEach(r => {
-                const u = r._user || r.user_id;
-                if (u) userSet.add(String(u).trim());
-            });
-        }
-
-        ((S.wapData && S.wapData.specialJobs) || []).forEach(j => {
-            if (j.user_id) userSet.add(String(j.user_id).trim());
-            if (j.assigned_by) userSet.add(String(j.assigned_by).trim());
-        });
-
-        (S.attLeaveRecords || []).forEach(a => {
-            const u = a.user || a.user_id;
-            if (u) userSet.add(String(u).trim());
-        });
-
-        if (userSet.size === 0) {
-            ['kannika.p@carrier.com', 'rattikan.s@carrier.com', 'chalisa.k@carrier.com', 'user.sqe@carrier.com'].forEach(u => userSet.add(u));
-        }
-        return Array.from(userSet).filter(Boolean);
-    }
-
-    async function fetchImageBlob(url) {
-        if (!url || typeof url !== 'string') return null;
-        const trimmed = url.trim();
-        if (!trimmed || trimmed === 'null' || trimmed === 'undefined') return null;
-
-        // 1. Data URL (Base64)
-        if (trimmed.startsWith('data:')) {
-            try {
-                const parts = trimmed.split(',');
-                const mime = (parts[0].match(/:(.*?);/) || [])[1] || 'image/jpeg';
-                const bstr = atob(parts[1]);
-                let n = bstr.length;
-                const u8arr = new Uint8Array(n);
-                while (n--) u8arr[n] = bstr.charCodeAt(n);
-                return new Blob([u8arr], { type: mime });
-            } catch (e) {
-                console.warn('[WeeklyBackup] Base64 conversion warning:', e.message);
-                return null;
-            }
-        }
-
-        // Helper fetch with timeout
-        const tryFetch = async (targetUrl) => {
-            const ctrl = new AbortController();
-            const tid = setTimeout(() => ctrl.abort(), 6000);
-            try {
-                const res = await fetch(targetUrl, { signal: ctrl.signal, mode: 'cors' });
-                clearTimeout(tid);
-                if (res.ok) return await res.blob();
-            } catch (e) {
-                clearTimeout(tid);
-            }
-            return null;
-        };
-
-        let resolvedUrl = typeof formatImageUrl === 'function' ? formatImageUrl(trimmed) : trimmed;
-        let blob = await tryFetch(resolvedUrl);
-        if (blob) return blob;
-
-        // Fallback with proxy
-        if (resolvedUrl.startsWith('http') && !resolvedUrl.includes('images.weserv.nl')) {
-            const proxy = `https://images.weserv.nl/?url=${encodeURIComponent(resolvedUrl)}&w=1200&output=jpg`;
-            blob = await tryFetch(proxy);
-        }
-        return blob;
-    }
-
-    function showProgressModal(title) {
-        let modal = document.getElementById('weekly-backup-progress-modal');
-        if (modal) modal.remove();
-
-        const html = `
-            <div id="weekly-backup-progress-modal" class="fixed inset-0 z-[10001] flex items-center justify-center bg-slate-950/80 backdrop-blur-md p-4 animate-fade-in font-sans">
-                <div class="bg-slate-900 border border-indigo-500/50 rounded-3xl p-6 sm:p-7 max-w-md w-full shadow-2xl space-y-5 text-center">
-                    <div class="w-16 h-16 rounded-2xl bg-indigo-500/20 text-indigo-400 border border-indigo-500/40 flex items-center justify-center mx-auto text-2xl animate-pulse">
-                        📦
-                    </div>
-                    <div>
-                        <h3 class="text-base font-black text-white uppercase tracking-wider">${escapeHtml(title || 'กำลังสำรองข้อมูลประจำสัปดาห์')}</h3>
-                        <p id="wb-status-text" class="text-xs text-indigo-300 mt-1 font-mono">กำลังรวบรวมข้อมูลทุกโมดูล...</p>
-                    </div>
-                    <div class="space-y-2">
-                        <div class="w-full bg-slate-800 rounded-full h-3 overflow-hidden p-0.5 border border-slate-700">
-                            <div id="wb-progress-bar" class="bg-gradient-to-r from-indigo-500 via-cyan-400 to-emerald-400 h-full rounded-full transition-all duration-300" style="width: 5%;"></div>
-                        </div>
-                        <div class="flex justify-between text-[11px] font-mono text-slate-400">
-                            <span id="wb-step-text">ขั้นตอน: 1/4</span>
-                            <span id="wb-percent-text">5%</span>
-                        </div>
-                    </div>
-                    <div class="text-[10px] text-slate-500 font-mono">
-                        แบคอัพ CSV ของงานแต่ละคนทุกหน้า + ดาวน์โหลดรูปภาพทั้งหมด
-                    </div>
-                </div>
-            </div>
-        `;
-        document.body.insertAdjacentHTML('beforeend', html);
-    }
-
-    function updateProgress(stepText, statusText, percent) {
-        const bar = document.getElementById('wb-progress-bar');
-        const st = document.getElementById('wb-status-text');
-        const sp = document.getElementById('wb-step-text');
-        const pt = document.getElementById('wb-percent-text');
-        if (bar) bar.style.width = `${Math.min(100, Math.max(0, percent))}%`;
-        if (st) st.textContent = statusText;
-        if (sp) sp.textContent = stepText;
-        if (pt) pt.textContent = `${Math.round(percent)}%`;
-    }
-
-    function closeProgressModal() {
-        const modal = document.getElementById('weekly-backup-progress-modal');
-        if (modal) modal.remove();
-    }
-
-    async function executeWeeklyBackup(options = {}) {
-        if (_isProcessing) {
-            toast("⚠️ ระบบกำลังสำรองข้อมูลอยู่แล้ว กรุณารอสักครู่", "warning");
-            return;
-        }
-
-        const includeImages = options.includeImages !== false;
-        const silent = options.silent === true;
-        const autoDownload = options.autoDownload !== false;
-
-        _isProcessing = true;
-        if (!silent) {
-            showProgressModal("ระบบสำรองข้อมูลประจำสัปดาห์ (Weekly Backup)");
-        }
-
-        try {
-            updateProgress("ขั้นตอน: 1/4", "กำลังรวบรวมข้อมูลทุกโมดูลจากฐานข้อมูลและระบบ...", 15);
-
-            // 1. ดึงข้อมูลจากทุกตาราง
-            let claimsData = S.records || [];
-            let supportData = (typeof WapSupportLogs !== 'undefined' && Array.isArray(WapSupportLogs._records)) ? WapSupportLogs._records : [];
-            let casesData = S.eightDCases || [];
-            let specialJobsData = (S.wapData && S.wapData.specialJobs) || [];
-            let otData = [];
-            let attData = S.attLeaveRecords || [];
-            let s5Data = [];
-            let skillsData = [];
-            let calData = [];
-
-            try {
-                if (typeof sqeClient !== 'undefined') {
-                    const [resClaims, resSupport, res8D, resSj, resOt, resAtt, resS5, resSkills, resCal] = await Promise.allSettled([
-                        sqeClient.from('records').select('*').limit(2000),
-                        typeof wapClient !== 'undefined' ? wapClient.from('support_records').select('*').limit(2000) : Promise.resolve({ data: [] }),
-                        sqeClient.from('eight_d_cases').select('*').limit(1000),
-                        typeof wapClient !== 'undefined' ? wapClient.from('special_jobs').select('*').limit(1000) : Promise.resolve({ data: [] }),
-                        typeof wapClient !== 'undefined' ? wapClient.from('ot_records').select('*').limit(1000) : Promise.resolve({ data: [] }),
-                        typeof wapClient !== 'undefined' ? wapClient.from('attendance').select('*').limit(1000) : Promise.resolve({ data: [] }),
-                        typeof wapClient !== 'undefined' ? wapClient.from('s5_records').select('*').limit(1000) : Promise.resolve({ data: [] }),
-                        typeof wapClient !== 'undefined' ? wapClient.from('skill_matrix').select('*').limit(1000) : Promise.resolve({ data: [] }),
-                        typeof wapClient !== 'undefined' ? wapClient.from('calibration_tools').select('*').limit(1000) : Promise.resolve({ data: [] })
-                    ]);
-
-                    if (resClaims.status === 'fulfilled' && resClaims.value.data?.length) claimsData = resClaims.value.data;
-                    if (resSupport.status === 'fulfilled' && resSupport.value.data?.length) supportData = resSupport.value.data;
-                    if (res8D.status === 'fulfilled' && res8D.value.data?.length) casesData = res8D.value.data;
-                    if (resSj.status === 'fulfilled' && resSj.value.data?.length) specialJobsData = resSj.value.data;
-                    if (resOt.status === 'fulfilled' && resOt.value.data?.length) otData = resOt.value.data;
-                    if (resAtt.status === 'fulfilled' && resAtt.value.data?.length) attData = resAtt.value.data;
-                    if (resS5.status === 'fulfilled' && resS5.value.data?.length) s5Data = resS5.value.data;
-                    if (resSkills.status === 'fulfilled' && resSkills.value.data?.length) skillsData = resSkills.value.data;
-                    if (resCal.status === 'fulfilled' && resCal.value.data?.length) calData = resCal.value.data;
-                }
-            } catch (fetchErr) {
-                console.warn('[WeeklyBackup] DB query fallback to memory:', fetchErr.message);
-            }
-
-            // Fallback for calibration if not in DB
-            if (calData.length === 0 && typeof WapCalibrationSystem !== 'undefined' && Array.isArray(WapCalibrationSystem._records)) {
-                calData = WapCalibrationSystem._records;
-            }
-
-            const staffList = getAllStaffUsers();
-            updateProgress("ขั้นตอน: 2/4", `กำลังสร้างไฟล์ CSV ของพนักงานทั้งหมด (${staffList.length} ท่าน) ทุกหน้าอย่างละเอียด...`, 35);
-
-            if (typeof JSZip === 'undefined') {
-                throw new Error("JSZip library is not loaded. Please refresh the page.");
-            }
-
-            const zip = new JSZip();
-            const dateIso = new Date().toISOString().split('T')[0];
-            const timestampStr = new Date().toISOString().replace(/[:.]/g, '-');
-            const rootFolderName = `SQE_WAP_Weekly_Backup_${dateIso}`;
-            const zipRoot = zip.folder(rootFolderName);
-
-            const usersFolder = zipRoot.folder("01_Individual_Staff_Reports_CSV");
-            const mastersFolder = zipRoot.folder("02_Master_Company_Reports_CSV");
-            const imagesFolder = zipRoot.folder("03_Evidence_Photos");
-
-            const allImagesToDownload = [];
-
-            // 2. สร้างไฟล์ CSV แยกรายบุคคล
-            for (let i = 0; i < staffList.length; i++) {
-                const user = staffList[i];
-                const safeUserName = user.replace(/[^a-zA-Z0-9._-]/g, '_');
-                const userSubFolder = usersFolder.folder(safeUserName);
-
-                // A. Part Line Claim ของบุคคลนี้
-                const userClaims = claimsData.filter(r => (r.user === user || r.informer === user || r._user === user || r.user_id === user));
-                const claimHeaders = ["Claim ID", "Date", "Informer / User", "Supplier / Vendor", "Part Name", "Part No", "Lot No", "Defect Detail", "Defect Category", "OK QTY", "NG QTY", "Total QTY", "Claim Type", "Action", "PO No", "Invoice No", "Image File in Backup", "Original Image URL", "Status", "Created At"];
-                const claimRows = userClaims.map((r, idx) => {
-                    const imgUrl = r.evidence_img || r.imageUrl || r.image_url || r.image || '';
-                    let imgFilename = 'No Image';
-                    if (imgUrl && includeImages) {
-                        imgFilename = `${safeUserName}_Claim_${r.id || idx + 1}.jpg`;
-                        allImagesToDownload.push({
-                            module: 'PartLineClaim',
-                            user: safeUserName,
-                            filename: imgFilename,
-                            url: imgUrl,
-                            recordId: r.id || idx + 1,
-                            partNo: r.partNo || r.part_no || ''
-                        });
-                    }
-                    return [
-                        r.id || `CLM-${idx+1}`,
-                        r.date || r.eventDate || '-',
-                        user,
-                        r.vendor || r.supplier || '-',
-                        r.partName || r.part_name || '-',
-                        r.partNo || r.part_no || '-',
-                        r.lotNo || r.lot_no || '-',
-                        r.defectDetail || r.defect || '-',
-                        r.defectCategory || '-',
-                        r.ok || r.ok_qty || 0,
-                        r.ng || r.ng_qty || 0,
-                        (Number(r.ok || 0) + Number(r.ng || 0)),
-                        r.claimType || r.type || 'VF',
-                        r.action || '-',
-                        r.poNo || r.po_no || '-',
-                        r.invNo || r.invoice_no || '-',
-                        imgFilename,
-                        imgUrl.startsWith('data:') ? 'Base64 Data' : imgUrl,
-                        r.status || 'Active',
-                        r.createdAt || r.created_at || '-'
-                    ];
-                });
-                userSubFolder.file(`${safeUserName}_01_PartLineClaim.csv`, toCsvString(claimHeaders, claimRows));
-
-                // B. Line Support Logs ของบุคคลนี้
-                const userSupport = supportData.filter(r => (r._user === user || r.user_id === user || r.user === user));
-                const supportHeaders = ["Support ID", "Event Date", "Specialist User", "Problem Description", "Action Taken", "Part Category / Group", "Lot No", "OK QTY", "NG QTY", "Report Type (VF/RP/RECORDS)", "PO No", "Invoice No", "Remark / Notes", "Image File in Backup", "Original Image URL", "Created At"];
-                const supportRows = userSupport.map((r, idx) => {
-                    const imgUrl = r.imageUrl || r.image_url || r.image || '';
-                    let imgFilename = 'No Image';
-                    if (imgUrl && includeImages) {
-                        imgFilename = `${safeUserName}_Support_${r.id || idx + 1}.jpg`;
-                        allImagesToDownload.push({
-                            module: 'LineSupportLogs',
-                            user: safeUserName,
-                            filename: imgFilename,
-                            url: imgUrl,
-                            recordId: r.id || idx + 1,
-                            partNo: r.part || ''
-                        });
-                    }
-                    return [
-                        r.id || `SUP-${idx+1}`,
-                        r.eventDate || r.date || '-',
-                        user,
-                        r.problem || '-',
-                        r.action || '-',
-                        r.part || '-',
-                        r.lot || '-',
-                        r.ok || 0,
-                        r.ng || 0,
-                        r.report || 'VF',
-                        r.poNo || r.po_no || '-',
-                        r.invNo || r.inv_no || '-',
-                        r.remark || '-',
-                        imgFilename,
-                        imgUrl.startsWith('data:') ? 'Base64 Data' : imgUrl,
-                        r.createdAt || r.created_at || '-'
-                    ];
-                });
-                userSubFolder.file(`${safeUserName}_02_LineSupportLogs.csv`, toCsvString(supportHeaders, supportRows));
-
-                // C. 8D Reports ของบุคคลนี้
-                const user8D = casesData.filter(c => (c.owner === user || c.user === user || c.informer === user || (c.team && String(c.team).includes(user))));
-                const eightDHeaders = ["Case ID", "Title", "Owner / Engineer", "Supplier", "Part No", "Defect Description", "Status", "D1 Team", "D2 Problem", "D3 Containment", "D4 Root Cause", "D5 Corrective Action", "D6 Validation", "D7 Prevention", "D8 Congratulation", "Due Date", "Created At"];
-                const eightDRows = user8D.map((c, idx) => [
-                    c.id || `8D-${idx+1}`,
-                    c.title || '-',
-                    user,
-                    c.supplier || c.vendor || '-',
-                    c.partNo || c.part_no || '-',
-                    c.defect || c.description || '-',
-                    c.status || 'Active',
-                    c.team || '-',
-                    c.problemDesc || c.problem || '-',
-                    c.containment || '-',
-                    c.rootCause || '-',
-                    c.correctiveAction || '-',
-                    c.validation || '-',
-                    c.prevention || '-',
-                    c.congratulation || '-',
-                    c.targetDate || c.dueDate || '-',
-                    c.createdAt || c.created_at || '-'
-                ]);
-                userSubFolder.file(`${safeUserName}_03_8D_Problem_Solving.csv`, toCsvString(eightDHeaders, eightDRows));
-
-                // D. Special Jobs ของบุคคลนี้
-                const userSj = specialJobsData.filter(j => (j.user_id === user || j.assigned_to === user));
-                const sjHeaders = ["Job ID", "User ID", "Project / Mission", "Assigned By (Commander)", "Date", "Result / Status", "Full Timestamp"];
-                const sjRows = userSj.map((j, idx) => [
-                    j.id || `SJ-${idx+1}`,
-                    user,
-                    j.title || j.task || j.project || '-',
-                    j.assigned_by || 'Management',
-                    j.date || '-',
-                    j.result || j.status || 'Done',
-                    j.timestamp || j.created_at || '-'
-                ]);
-                userSubFolder.file(`${safeUserName}_04_SpecialJobs.csv`, toCsvString(sjHeaders, sjRows));
-
-                // E. OT Management ของบุคคลนี้
-                const userOt = otData.filter(o => (o.user === user || o.user_id === user));
-                const otHeaders = ["OT ID", "User ID", "Date", "Shift", "OT Hours", "Task Description", "Reason", "Approval Status", "Created At"];
-                const otRows = userOt.map((o, idx) => [
-                    o.id || `OT-${idx+1}`,
-                    user,
-                    o.date || '-',
-                    o.shift || '-',
-                    o.hours || o.ot_hours || 0,
-                    o.task || o.description || '-',
-                    o.reason || '-',
-                    o.status || 'Approved',
-                    o.createdAt || o.created_at || '-'
-                ]);
-                userSubFolder.file(`${safeUserName}_05_OT_Management.csv`, toCsvString(otHeaders, otRows));
-
-                // F. Attendance & Leave ของบุคคลนี้
-                const userAtt = attData.filter(a => (a.user === user || a.user_id === user));
-                const attHeaders = ["Log ID", "User ID", "Date", "Shift", "Work Status", "Leave Type", "Note", "Timestamp"];
-                const attRows = userAtt.map((a, idx) => [
-                    a.id || `ATT-${idx+1}`,
-                    user,
-                    a.date || '-',
-                    a.shift || '-',
-                    a.status || a.workStatus || 'Present',
-                    a.leaveType || '-',
-                    a.note || '-',
-                    a.timestamp || a.created_at || '-'
-                ]);
-                userSubFolder.file(`${safeUserName}_06_Attendance_Leave.csv`, toCsvString(attHeaders, attRows));
-
-                // G. 5S Excellence ของบุคคลนี้
-                const userS5 = s5Data.filter(s => (s.user === user || s.auditor === user));
-                const s5Headers = ["Audit ID", "Auditor / User", "Area / Zone", "Date", "Score", "Findings", "Status"];
-                const s5Rows = userS5.map((s, idx) => [
-                    s.id || `5S-${idx+1}`,
-                    user,
-                    s.area || s.zone || '-',
-                    s.date || '-',
-                    s.score || 0,
-                    s.findings || s.notes || '-',
-                    s.status || 'Completed'
-                ]);
-                userSubFolder.file(`${safeUserName}_07_5S_Excellence.csv`, toCsvString(s5Headers, s5Rows));
-
-                // H. Skill Matrix ของบุคคลนี้
-                const userSkills = skillsData.filter(k => (k.user === user || k.user_id === user));
-                const skillHeaders = ["Skill ID", "User ID", "Category", "Skill Name", "Level", "Certification", "Updated At"];
-                const skillRows = userSkills.map((k, idx) => [
-                    k.id || `SK-${idx+1}`,
-                    user,
-                    k.category || '-',
-                    k.skill_name || k.skillName || '-',
-                    k.level || 0,
-                    k.certification || '-',
-                    k.updated_at || '-'
-                ]);
-                userSubFolder.file(`${safeUserName}_08_SkillMatrix.csv`, toCsvString(skillHeaders, skillRows));
-
-                // I. Consolidated Person Summary
-                const summaryHeaders = ["Metric Item", "Total Records", "User ID", "Export Date"];
-                const summaryRows = [
-                    ["Part Line Claims", userClaims.length, user, dateIso],
-                    ["Line Support Logs", userSupport.length, user, dateIso],
-                    ["8D Reports", user8D.length, user, dateIso],
-                    ["Special Jobs Completed", userSj.length, user, dateIso],
-                    ["OT Records", userOt.length, user, dateIso],
-                    ["Attendance Records", userAtt.length, user, dateIso],
-                    ["5S Audits", userS5.length, user, dateIso],
-                    ["Skill Matrix Entries", userSkills.length, user, dateIso]
-                ];
-                userSubFolder.file(`${safeUserName}_00_Consolidated_Summary.csv`, toCsvString(summaryHeaders, summaryRows));
-            }
-
-            // 3. สร้าง Master CSVs
-            // Master Claims
-            mastersFolder.file(`Master_All_PartLineClaims_${dateIso}.csv`, toCsvString(
-                ["Claim ID", "Date", "User", "Vendor", "Part Name", "Part No", "Lot No", "Defect", "OK", "NG", "Claim Type", "Action", "PO No", "Invoice No"],
-                claimsData.map(r => [r.id, r.date || r.eventDate, r.user || r.informer, r.vendor || r.supplier, r.partName || r.part_name, r.partNo || r.part_no, r.lotNo || r.lot_no, r.defectDetail || r.defect, r.ok || 0, r.ng || 0, r.claimType || 'VF', r.action, r.poNo, r.invNo])
-            ));
-
-            // Master Support Logs
-            mastersFolder.file(`Master_All_LineSupportLogs_${dateIso}.csv`, toCsvString(
-                ["Support ID", "Event Date", "User", "Problem", "Action", "Part", "Lot", "OK", "NG", "Report Type", "PO No", "Invoice No", "Remark"],
-                supportData.map(r => [r.id, r.eventDate || r.date, r._user || r.user_id, r.problem, r.action, r.part, r.lot, r.ok || 0, r.ng || 0, r.report, r.poNo, r.invNo, r.remark])
-            ));
-
-            // Master 8D
-            mastersFolder.file(`Master_All_8D_Reports_${dateIso}.csv`, toCsvString(
-                ["Case ID", "Title", "Owner", "Supplier", "Part No", "Defect", "Status", "Target Date"],
-                casesData.map(c => [c.id, c.title, c.owner, c.supplier, c.partNo, c.defect, c.status, c.targetDate])
-            ));
-
-            // Master Special Jobs
-            mastersFolder.file(`Master_All_SpecialJobs_${dateIso}.csv`, toCsvString(
-                ["Job ID", "User ID", "Project", "Assigned By", "Date", "Result"],
-                specialJobsData.map(j => [j.id, j.user_id, j.title || j.task, j.assigned_by, j.date, j.result || j.status])
-            ));
-
-            // Master Calibration Equipment
-            mastersFolder.file(`Master_All_Calibration_${dateIso}.csv`, toCsvString(
-                ["Equipment ID", "Control No", "Instrument Name", "Model", "Serial No", "Department", "Last Cal", "Next Due", "Status", "Cal Agency", "Image URL"],
-                calData.map(c => [c.id, c.controlNo || c.control_no, c.name || c.instrumentName, c.model, c.serialNo, c.dept || c.department, c.lastCal || c.last_cal, c.nextDue || c.next_due, c.status, c.calAgency, c.imageUrl || c.image_url])
-            ));
-
-            // 4. จัดการรูปภาพอย่างละเอียด (Evidence Photos)
-            const imagesManifestRows = [];
-            if (includeImages && allImagesToDownload.length > 0) {
-                const totalImgs = allImagesToDownload.length;
-                updateProgress("ขั้นตอน: 3/4", `กำลังดึงและบีบอัดรูปภาพหลักฐานอย่างละเอียด (0/${totalImgs} รูป)...`, 50);
-
-                for (let idx = 0; idx < allImagesToDownload.length; idx++) {
-                    const item = allImagesToDownload[idx];
-                    const pct = 50 + Math.round((idx / totalImgs) * 35);
-                    updateProgress("ขั้นตอน: 3/4", `กำลังดึงรูปภาพ (${idx + 1}/${totalImgs}): ${item.filename}...`, pct);
-
-                    try {
-                        const blob = await fetchImageBlob(item.url);
-                        if (blob) {
-                            const subUserFolder = imagesFolder.folder(item.user);
-                            subUserFolder.file(item.filename, blob);
-                            imagesManifestRows.push([
-                                item.module,
-                                item.recordId,
-                                item.user,
-                                item.partNo || '-',
-                                `${item.user}/${item.filename}`,
-                                'Saved OK',
-                                `${(blob.size / 1024).toFixed(1)} KB`,
-                                item.url.startsWith('data:') ? 'Base64 Data' : item.url
-                            ]);
-                        } else {
-                            imagesManifestRows.push([
-                                item.module,
-                                item.recordId,
-                                item.user,
-                                item.partNo || '-',
-                                'Failed to fetch',
-                                'Fetch Error',
-                                '0 KB',
-                                item.url.startsWith('data:') ? 'Base64 Data' : item.url
-                            ]);
-                        }
-                    } catch (imgErr) {
-                        console.warn('[WeeklyBackup] Image download error:', imgErr.message);
-                    }
-                }
-            } else {
-                updateProgress("ขั้นตอน: 3/4", "ข้ามการดาวน์โหลดรูปภาพตามคำขอ หรือไม่พบรูปภาพ...", 75);
-            }
-
-            // Write Image Manifest
-            imagesFolder.file("00_images_manifest.csv", toCsvString(
-                ["Module", "Record ID", "User", "Part No", "File Path in ZIP", "Status", "Size", "Original URL / Data"],
-                imagesManifestRows
-            ));
-
-            // README file explaining backup contents
-            zipRoot.file("README_BACKUP_INFO.txt", 
-                `SQE & WAP SUPPORT PORTAL - WEEKLY AUTOMATED BACKUP\r\n` +
-                `Export Date: ${new Date().toLocaleString('th-TH')}\r\n` +
-                `Cycle: Weekly (Every 7 Days)\r\n` +
-                `Total Staff Members: ${staffList.length}\r\n` +
-                `Total Claims: ${claimsData.length}\r\n` +
-                `Total Support Logs: ${supportData.length}\r\n` +
-                `Total 8D Cases: ${casesData.length}\r\n` +
-                `Total Special Jobs: ${specialJobsData.length}\r\n` +
-                `Total Calibration Tools: ${calData.length}\r\n` +
-                `Evidence Photos Captured: ${imagesManifestRows.filter(r => r[5] === 'Saved OK').length} / ${allImagesToDownload.length}\r\n` +
-                `Generated Automatically by WeeklyAutomatedBackupSystem v3.7.0`
-            );
-
-            updateProgress("ขั้นตอน: 4/4", "กำลังบีบอัดไฟล์ ZIP ทั้งหมด...", 90);
-
-            const zipBlob = await zip.generateAsync({
-                type: "blob",
-                compression: "DEFLATE",
-                compressionOptions: { level: 6 }
-            }, (meta) => {
-                updateProgress("ขั้นตอน: 4/4", `กำลังสร้างแพ็กเกจ ZIP (${meta.percent.toFixed(0)}%)...`, 90 + (meta.percent * 0.08));
-            });
-
-            const fileName = `SQE_WAP_Weekly_Backup_${dateIso}_${includeImages ? 'Complete' : 'CsvOnly'}.zip`;
-            const sizeMb = (zipBlob.size / (1024 * 1024)).toFixed(2);
-
-            // Trigger Download
-            if (autoDownload) {
-                const url = URL.createObjectURL(zipBlob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = fileName;
-                document.body.appendChild(a);
-                a.click();
-                setTimeout(() => {
-                    document.body.removeChild(a);
-                    URL.revokeObjectURL(url);
-                }, 1000);
-            }
-
-            // Record execution time
-            const now = Date.now();
-            localStorage.setItem(STORAGE_KEY_LAST_WEEKLY_TIME, String(now));
-
-            const weeklyEntry = {
-                id: (typeof generateUUID === 'function' ? generateUUID() : 'w-' + Date.now()),
-                timestamp: new Date().toISOString(),
-                date: dateIso,
-                time: new Date().toLocaleTimeString('th-TH'),
-                filename: fileName,
-                sizeMb: `${sizeMb} MB`,
-                sizeKb: `${Math.round(sizeMb * 1024)} KB`,
-                usersCount: staffList.length,
-                imagesCount: imagesManifestRows.filter(r => r[5] === 'Saved OK').length,
-                type: silent ? 'auto_weekly' : 'manual_weekly',
-                user: S.currentUser || 'system'
-            };
-
-            recordHistory(weeklyEntry);
-
-            if (typeof LocalBackupSystem !== 'undefined' && typeof LocalBackupSystem.recordBackupHistory === 'function') {
-                LocalBackupSystem.recordBackupHistory(weeklyEntry);
-            }
-
-            updateProgress("เสร็จสิ้น 100%", `✅ สำรองข้อมูลเรียบร้อยแล้ว (${sizeMb} MB)`, 100);
-            setTimeout(() => {
-                closeProgressModal();
-                toast(`✅ สำรองข้อมูลประจำสัปดาห์สำเร็จ (${fileName} - ${sizeMb} MB)`, "success");
-            }, 1200);
-
-            // Refresh backup modal if currently open
-            if (document.getElementById('local-backup-modal')) {
-                LocalBackupSystem.openBackupModal();
-            }
-
-        } catch (err) {
-            console.error('[WeeklyBackup Error]:', err);
-            closeProgressModal();
-            toast(`❌ การสำรองข้อมูลประจำสัปดาห์ล้มเหลว: ${err.message}`, "error");
-        } finally {
-            _isProcessing = false;
-        }
-    }
-
-    function checkAndRunWeeklyBackup() {
-        if (!isEnabled()) return;
-        const now = Date.now();
-        const last = getLastRunTime();
-        if (!last) {
-            // เริ่มต้นนับเวลา 7 วันตั้งแต่ครั้งแรกที่เปิดใช้งานระบบ
-            localStorage.setItem(STORAGE_KEY_LAST_WEEKLY_TIME, String(now));
-            console.log("⏰ [WeeklyAutomatedBackupSystem] ตั้งค่าเวลาระบบสำรองข้อมูลอัตโนมัติรอบ 7 วันเรียบร้อยแล้ว");
-            return;
-        }
-        if (now - last >= SEVEN_DAYS_MS) {
-            console.log("⏰ [WeeklyAutomatedBackupSystem] ครบรอบ 7 วัน กำลังดำเนินการสำรองข้อมูลทุกตารางพร้อมรูปภาพอัตโนมัติ...");
-            executeWeeklyBackup({ silent: true, autoDownload: true, includeImages: true });
-        }
-    }
-
-    return {
-        isEnabled,
-        setEnabled,
-        getLastRunTime,
-        getLastRunTimeDisplay,
-        getNextRunTimeDisplay,
-        executeWeeklyBackup,
-        checkAndRunWeeklyBackup,
-        getHistory,
-        getAllStaffUsers
-    };
-})();
-
-window.WeeklyAutomatedBackupSystem = WeeklyAutomatedBackupSystem;
-
-// รันตรวจสอบสัปดาห์อัตโนมัติทุกๆ 15 นาที
-setInterval(() => {
-    if (typeof WeeklyAutomatedBackupSystem !== 'undefined') {
-        WeeklyAutomatedBackupSystem.checkAndRunWeeklyBackup();
-    }
-}, 900000);
-
-// ตรวจสอบทันทีหลังโหลดหน้าเว็บ (ถ้าครบรอบ 7 วันแล้วให้สำรองทันที)
-setTimeout(() => {
-    if (typeof WeeklyAutomatedBackupSystem !== 'undefined') {
-        WeeklyAutomatedBackupSystem.checkAndRunWeeklyBackup();
-    }
-}, 4000);
-
-// ตรวจสอบทันทีเมื่อผู้ใช้สลับแท็บกลับมาหน้าเว็บ
-document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && typeof WeeklyAutomatedBackupSystem !== 'undefined') {
-        WeeklyAutomatedBackupSystem.checkAndRunWeeklyBackup();
-    }
-});
 
 
 async function performArchive() {
@@ -34148,35 +30955,19 @@ async function performArchive() {
     });
 }
 
-// บันทึกกิจกรรมผู้ใช้ล่าสุด (เพื่อหยุดการยิง Presence ไปยัง Database เมื่อไม่มีการใช้งาน)
-let _lastUserActivityTime = Date.now();
-if (typeof window !== 'undefined') {
-    ['pointerdown', 'keydown', 'scroll', 'touchstart'].forEach(evt => {
-        window.addEventListener(evt, () => {
-            _lastUserActivityTime = Date.now();
-        }, { passive: true });
-    });
-}
-
-// ฟังก์ชันส่งสัญญาณบอกระบบว่า User ยังใช้งานอยู่ (ประหยัดพลังงาน & ฐานข้อมูล)
+// ฟังก์ชันส่งสัญญาณบอกระบบว่า User ยังใช้งานอยู่
 async function updateUserPresence() {
-    if (!S || !S.isLoggedIn || !S.currentUser) return;
-    if (document.hidden) return; // ไม่ส่งถ้าแท็บถูกพับหรือไม่ได้ใช้งาน
-    // ถ้าไม่มีการขยับเมาส์หรือพิมพ์เกิน 10 นาที ถือว่าพักการทำงาน ไม่ส่งคำขอ
-    if (Date.now() - _lastUserActivityTime > 600000) return;
+    if (!S.isLoggedIn || !S.currentUser) return;
     
     try {
-        const sb = (typeof getSupabase === 'function' ? getSupabase() : null) || sqeClient;
-        if (!sb) return;
-
-        await sb
+        await sqeClient
             .from('profiles')
             .update({ last_seen: new Date().toISOString() })
             .eq('email', S.currentUser);
         
         console.log("📡 Presence updated for:", S.currentUser);
     } catch (e) {
-        console.warn("Presence update skip:", e?.message || e);
+        console.error("Presence update failed", e);
     }
 }
 
@@ -34513,226 +31304,204 @@ function renderModalAC(type, inputEl) {
         let renderedCount = 0;
 
         // Helper: ฟังก์ชันวาดรายการพนักงาน (เฉพาะที่มีคำนำหน้า Mr./Ms./Miss/Mrs./etc. เท่านั้น)
-        // --- แก้ไขภายในฟังก์ชัน renderModalAC (ประมาณบรรทัด 3800 ใน script.js) ---
+        const renderOption = (name, label, color, icon = '👤', emailAddr = '') => {
+            const prefixedName = resolvePrefixedName(name);
+            if (!prefixedName || !hasValidPrefix(prefixedName)) return '';
+            const key = prefixedName.toLowerCase();
+            if (renderedNames.has(key)) return '';
+            renderedNames.add(key);
+            renderedCount++;
 
-const renderOption = (name, label, color, icon = '👤', emailAddr = '') => {
-    const prefixedName = resolvePrefixedName(name);
-    if (!prefixedName || !hasValidPrefix(prefixedName)) return '';
-    const key = prefixedName.toLowerCase();
-    if (renderedNames.has(key)) return '';
-    renderedNames.add(key);
-    renderedCount++;
-
-    const staffObj = allStaffMap.get(key);
-    const finalEmail = emailAddr || (staffObj ? staffObj.email : '') || ((typeof resolveStaffEmail === 'function') ? resolveStaffEmail(prefixedName) : (STAFF_EMAIL_MAP[prefixedName] || ''));
-    
-    // ============================================================
-    // 🎯 ส่วนที่แก้ไข: ดึงสิทธิ์/ตำแหน่งจริงจากฐานข้อมูล (Admin User Control)
-    // ============================================================
-    const emailKey = finalEmail.toLowerCase().trim();
-    const dbUser = window._dbUsersRoleMap ? window._dbUsersRoleMap.get(emailKey) : null;
-    
-    // ถ้าเจอในฐานข้อมูล ให้ใช้สิทธิ์จาก DB ถ้าไม่เจอให้ใช้ค่า default (label) ที่ส่งมา
-    const currentRole = (dbUser && dbUser.role) ? dbUser.role : (staffObj ? staffObj.role : label);
-    
-    // ใช้ Formatter กลางเพื่อให้สีและชื่อตำแหน่งสวยงามตามมาตรฐานระบบ
-    const badgeInfo = (typeof window.formatDbRoleToBadge === 'function')
-        ? window.formatDbRoleToBadge(currentRole)
-        : { label: label.toUpperCase(), bg: 'bg-blue-600 text-white border-blue-500' };
-    
-    // ใช้สีพื้นหลังตามสิทธิ์ (เช่น Admin สีม่วง, Manager สีแดง, Engineer สีเขียว)
-    const badgeStyle = badgeInfo.bg || `background: ${color}; color: #fff;`;
-
-    return `
-        <div class="modal-ac-item" 
-             data-value="${prefixedName.replace(/"/g, '&quot;')}"
-             style="padding: 10px 14px; font-size: 11.5px; font-weight: 700; color: ${itemTextColor}; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid ${itemBorder}; transition: background 0.12s, color 0.12s;"
-             onmouseenter="this.style.background='${hoverBg}'; this.style.color='${hoverColor}';"
-             onmouseleave="this.style.background='transparent'; this.style.color='${itemTextColor}';"
-             onmousedown="event.preventDefault(); event.stopPropagation(); applyModalAC('staff', '${prefixedName.replace(/'/g, "\\'").replace(/"/g, '&quot;')}', document.getElementById('${inputEl.id}'))">
-            <div style="display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1;">
-                <span style="display: inline-flex; align-items: center; gap: 6px; font-weight: 800; color: ${itemTextColor}; white-space: nowrap;">
-                    <span>${icon}</span> ${prefixedName}
-                </span>
-                <span style="font-size: 9px; color: ${itemSubColor}; padding-left: 18px; font-family: monospace; overflow: hidden; text-overflow: ellipsis;">${finalEmail}</span>
-            </div>
-            
-            <!-- ตำแหน่งขวาสุดที่ดึงจากสิทธิ์ในฐานข้อมูล -->
-            <div class="shrink-0">
-                <span class="inline-flex items-center justify-center px-2 py-0.5 rounded text-[8.5px] font-black uppercase tracking-wider border ${badgeInfo.bg || ''}" 
-                      style="${!badgeInfo.bg ? badgeStyle : ''} min-width: 80px; text-align: center; box-shadow: 0 2px 4px rgba(0,0,0,0.1);">
-                    ${badgeInfo.label}
-                </span>
-            </div>
-        </div>`;
-};
+            const staffObj = allStaffMap.get(key);
+            const finalEmail = emailAddr || (staffObj ? staffObj.email : '') || ((typeof resolveStaffEmail === 'function') ? resolveStaffEmail(prefixedName) : (STAFF_EMAIL_MAP[prefixedName] || ''));
+            return `
+                <div class="modal-ac-item" 
+                     data-value="${prefixedName.replace(/"/g, '&quot;')}"
+                     style="padding: 10px 14px; font-size: 11.5px; font-weight: 700; color: ${itemTextColor}; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid ${itemBorder}; transition: background 0.12s, color 0.12s;"
+                     onmouseenter="this.style.background='${hoverBg}'; this.style.color='${hoverColor}';"
+                     onmouseleave="this.style.background='transparent'; this.style.color='${itemTextColor}';"
+                     onmousedown="event.preventDefault(); event.stopPropagation(); applyModalAC('staff', '${prefixedName.replace(/'/g, "\\'").replace(/"/g, '&quot;')}', document.getElementById('${inputEl.id}'))">
+                    <div style="display: flex; flex-direction: column; gap: 1px; min-width: 0;">
+                        <span style="display: inline-flex; align-items: center; gap: 6px; font-weight: 800; color: ${itemTextColor}; white-space: nowrap;">
+                            <span>${icon}</span> ${prefixedName}
+                        </span>
+                        <span style="font-size: 9px; color: ${itemSubColor}; padding-left: 18px; font-family: monospace; overflow: hidden; text-overflow: ellipsis;">${finalEmail}</span>
+                    </div>
+                    <span style="font-size: 8px; background: ${color}; color: #fff; padding: 2px 7px; border-radius: 4px; font-weight: 900; text-transform: uppercase; white-space: nowrap; flex-shrink: 0;">
+                        ${label}
+                    </span>
+                </div>`;
+        };
 
         // --------------------------------------------------------
         // 🔹 [PART A]: ช่อง ISSUE BY (วิศวกรผู้จัดทำตาม APPROVAL MATRIX ของ Vendor เท่านั้น)
         // --------------------------------------------------------
         if (inputEl.id === 'prob-issue-by') {
-            // --- 1. กำหนดหัวข้อและสีให้กระชับ (Compact Header Logic) ---
-const matrixTitle = isRP ? "IQC / RP ISSUER (MATRIX)" : "SQE / VF ISSUER (MATRIX)";
-const headerColor = isDark ? "#93c5fd" : (isRP ? "#0284c7" : "#2563eb");
-const headerBg    = isDark ? "rgba(30, 41, 59, 0.95)" : (isRP ? "#f0f9ff" : "#eff6ff");
-const headerBorder = isDark ? "rgba(59, 130, 246, 0.3)" : (isRP ? "#bae6fd" : "#bfdbfe");
+            const matrixTitle = isRP 
+                ? "🔬 IQC ENGINEER (ผู้จัดทำรายงาน RP: ตาม VENDOR MATRIX)" 
+                : "⚙️ SQE ENGINEER (ผู้จัดทำรายงาน VF: ตาม VENDOR MATRIX)";
+            const headerColor = isDark ? "#93c5fd" : (isRP ? "#0284c7" : "#2563eb");
+            const headerBg = isDark ? "rgba(30, 41, 59, 0.9)" : (isRP ? "#f0f9ff" : "#eff6ff");
+            const headerBorder = isDark ? "rgba(59, 130, 246, 0.35)" : (isRP ? "#bae6fd" : "#bfdbfe");
 
-// วาด Header แบบบรรทัดเดียว
-htmlContent += `
-    <div style="padding: 6px 12px; font-size: 10px; font-weight: 900; color: ${headerColor}; background: ${headerBg}; border-bottom: 1px solid ${headerBorder}; display: flex; align-items: center; justify-content: space-between; letter-spacing: 0.2px;">
-        <div style="display: flex; align-items: center; gap: 6px;">
-            <span>⚙️</span> <span>${matrixTitle}</span>
-        </div>
-        <span style="background: ${headerColor}; color: #fff; padding: 1px 6px; border-radius: 4px; font-size: 8px; font-weight: 900;">${isRP ? 'RP' : 'VF'} ONLY</span>
-    </div>`;
+            htmlContent += `<div style="padding: 7px 12px; font-size: 9.5px; font-weight: 950; color: ${headerColor}; background: ${headerBg}; border-bottom: 1.5px solid ${headerBorder}; text-transform: uppercase; display: flex; align-items: center; justify-content: space-between;">
+                <span>${matrixTitle}</span>
+                <span style="font-size: 8px; background: ${headerColor}; color: #fff; padding: 1.5px 6px; border-radius: 4px; font-weight: 900;">${isRP ? 'RP ONLY' : 'VF ONLY'}</span>
+            </div>`;
 
-// --- 2. การดึงข้อมูลพนักงาน (Data Injection) ---
-if (matrix) {
-    // เลือกฟิลด์ตามประเภทรายงาน (RP ใช้ IQC, VF ใช้ SQE)
-    const rawName = isRP ? matrix.iqc_eng_name : matrix.engineer;
-    const rawEmail = isRP ? matrix.iqc_eng_email : matrix.sqe_email;
-    const roleLabel = isRP ? 'IQC ENG (RP)' : 'SQE ENG (VF)';
-    const themeColor = isRP ? '#0284c7' : '#2563eb';
+            if (matrix) {
+                if (isRP) {
+                    // รายงาน RP: อ่านเฉพาะ IQC Engineer (รายงาน RP)
+                    if (matrix.iqc_eng_name && matrix.iqc_eng_name !== '-') {
+                        const pName = resolvePrefixedName(matrix.iqc_eng_name);
+                        if (pName && (!query || pName.toLowerCase().includes(query))) {
+                            htmlContent += renderOption(pName, 'IQC ENGINEER (RP)', '#0284c7', '⭐', matrix.iqc_eng_email);
+                        }
+                    }
+                } else {
+                    // รายงาน VF: อ่านเฉพาะ SQE Engineer (รายงาน VF)
+                    if (matrix.engineer && matrix.engineer !== '-') {
+                        const pName = resolvePrefixedName(matrix.engineer);
+                        if (pName && (!query || pName.toLowerCase().includes(query))) {
+                            htmlContent += renderOption(pName, 'SQE ENGINEER (VF)', '#2563eb', '⭐', matrix.sqe_email);
+                        }
+                    }
+                }
+            }
 
-    if (rawName && rawName !== '-') {
-        const pName = resolvePrefixedName(rawName);
-        // ตรวจสอบ Query ค้นหา
-        if (pName && (!query || pName.toLowerCase().includes(query))) {
-            htmlContent += renderOption(pName, roleLabel, themeColor, '⭐', rawEmail);
-        }
-    }
-}
-
-// --- 3. กรณีไม่พบข้อมูล (Compact Error State) ---
-if (renderedCount === 0) {
-    htmlContent += `
-        <div style="padding: 10px; text-align: center; background: ${isDark ? 'rgba(153, 27, 27, 0.1)' : '#fff1f2'};">
-            <div style="font-size: 10.5px; font-weight: 800; color: ${isDark ? '#fca5a5' : '#e11d48'};">
-                ❌ ไม่พบวิศวกร ${isRP ? 'IQC' : 'SQE'} ใน Matrix
-            </div>
-            <div style="font-size: 9px; color: ${itemSubColor}; margin-top: 2px;">
-                Vendor: ${vendorName || 'N/A'} | โปรดตรวจสอบหน้า Admin Matrix
-            </div>
-        </div>`;
-}
+            if (renderedCount === 0) {
+                htmlContent += `
+                    <div style="padding: 12px 14px; font-size: 11px; color: ${isDark ? '#fca5a5' : '#991b1b'}; background: ${isDark ? 'rgba(153, 27, 27, 0.2)' : '#fef2f2'}; border: 1px dashed ${isDark ? '#ef4444' : '#f87171'}; border-radius: 8px; margin: 4px; text-align: center;">
+                        <div style="font-weight: 800; font-size: 11.5px; margin-bottom: 2px;">⚠️ ไม่พบวิศวกรผู้จัดทำสำหรับ Vendor: <strong>${vendorName || 'ยังไม่ระบุ'}</strong></div>
+                        <div style="font-size: 10px; color: ${itemSubColor};">
+                            เอกสาร: <strong>${isRP ? 'RP (IQC Engineer)' : 'VF (SQE Engineer)'}</strong><br>
+                            กรุณากำหนดรายชื่อใน Approval Matrix (Admin User Control)
+                        </div>
+                    </div>`;
+            }
         }
 
         // --------------------------------------------------------
-// 🛡️ [PART B]: ช่อง CONFIRM BY (Compact Matrix Logic)
-// --------------------------------------------------------
-else if (inputEl.id === 'prob-confirm-by') {
-    const matrixTitle = isRP ? "CONFIRM RP (MATRIX)" : "CONFIRM VF (MATRIX)";
-    const headerColor = isRP ? (isDark ? "#34d399" : "#059669") : (isDark ? "#60a5fa" : "#1e40af");
-    const headerBg    = isDark ? "rgba(30, 41, 59, 0.95)" : (isRP ? "#f0fdf4" : "#eff6ff");
-    const headerBorder = isDark ? "rgba(59, 130, 246, 0.3)" : (isRP ? "#bbf7d0" : "#bfdbfe");
-
-    // วาด Header แบบกระชับ
-    htmlContent += `
-        <div style="padding: 6px 12px; font-size: 10px; font-weight: 900; color: ${headerColor}; background: ${headerBg}; border-bottom: 1px solid ${headerBorder}; display: flex; align-items: center; justify-content: space-between; letter-spacing: 0.2px;">
-            <div style="display: flex; align-items: center; gap: 6px;">
-                <span>🛡️</span> <span>${matrixTitle}</span>
-            </div>
-            <span style="background: ${headerColor}; color: #fff; padding: 1px 6px; border-radius: 4px; font-size: 8px; font-weight: 900;">${isRP ? 'RP' : 'VF'} ONLY</span>
-        </div>`;
-
-    if (matrix) {
-        // เลือกข้อมูลตามประเภทรายงาน (RP หรือ VF)
-        const rawName = isRP ? matrix.confirm_rp_name : matrix.confirm_vf_name;
-        const rawEmail = isRP ? matrix.confirm_rp_email : matrix.confirm_vf_email;
-        const roleLabel = isRP ? 'CONFIRMER (RP)' : 'CONFIRMER (VF)';
-        const themeColor = isRP ? '#059669' : '#1e40af';
-
-        if (rawName && rawName !== '-') {
-            const pName = resolvePrefixedName(rawName);
-            if (pName && (!query || pName.toLowerCase().includes(query))) {
-                htmlContent += renderOption(pName, roleLabel, themeColor, '⭐', rawEmail);
-            }
-        }
-    }
-
-    // กรณีไม่พบรายชื่อใน Matrix (Compact Error)
-    if (renderedCount === 0) {
-        htmlContent += `
-            <div style="padding: 10px; text-align: center; background: ${isDark ? 'rgba(153, 27, 27, 0.1)' : '#fff1f2'};">
-                <div style="font-size: 10.5px; font-weight: 800; color: ${isDark ? '#fca5a5' : '#e11d48'};">
-                    ❌ ไม่พบผู้ยืนยัน ${isRP ? 'RP' : 'VF'} ใน Matrix
-                </div>
-                <div style="font-size: 9px; color: ${itemSubColor}; margin-top: 2px;">
-                    Vendor: ${vendorName || 'N/A'} | โปรดตั้งค่าในส่วน Approval Matrix
-                </div>
-            </div>`;
-    }
-}
+        // 🔹 [PART B]: ช่อง CONFIRM BY (ผู้ยืนยันตาม APPROVAL MATRIX ของ Vendor เท่านั้น)
         // --------------------------------------------------------
-// 👑 [PART C]: ช่อง APPROVED BY (Compact Matrix Logic)
-// --------------------------------------------------------
-else if (inputEl.id === 'prob-approved-by') {
-    const matrixTitle = isRP ? "APPROVE RP (MATRIX)" : "APPROVE VF (MATRIX)";
-    const headerColor = isRP ? (isDark ? "#34d399" : "#059669") : (isDark ? "#60a5fa" : "#1e40af");
-    const headerBg    = isDark ? "rgba(30, 41, 59, 0.95)" : (isRP ? "#f0fdf4" : "#eff6ff");
-    const headerBorder = isDark ? "rgba(59, 130, 246, 0.3)" : (isRP ? "#bbf7d0" : "#bfdbfe");
+        else if (inputEl.id === 'prob-confirm-by') {
+            const title = isRP 
+                ? "🟢 CONFIRM RP (ผู้ยืนยันรายงาน RP: ตาม VENDOR MATRIX)" 
+                : "🔵 CONFIRM VF (ผู้ยืนยันรายงาน VF: ตาม VENDOR MATRIX)";
+            const color = isRP ? (isDark ? "#34d399" : "#059669") : (isDark ? "#60a5fa" : "#1e40af");
+            const bg = isDark ? "rgba(30, 41, 59, 0.9)" : (isRP ? "#f0fdf4" : "#eff6ff");
+            const border = isDark ? "rgba(59, 130, 246, 0.35)" : (isRP ? "#bbf7d0" : "#bfdbfe");
 
-    // วาด Header
-    htmlContent += `
-        <div style="padding: 6px 12px; font-size: 10px; font-weight: 900; color: ${headerColor}; background: ${headerBg}; border-bottom: 1px solid ${headerBorder}; display: flex; align-items: center; justify-content: space-between; letter-spacing: 0.2px;">
-            <div style="display: flex; align-items: center; gap: 6px;">
-                <span>👑</span> <span>${matrixTitle}</span>
-            </div>
-            <span style="background: ${headerColor}; color: #fff; padding: 1px 6px; border-radius: 4px; font-size: 8px; font-weight: 900;">${isRP ? 'RP' : 'VF'} ONLY</span>
-        </div>`;
-
-    if (matrix) {
-        // เลือกข้อมูลหลักตามประเภท (RP หรือ VF)
-        const specName  = isRP ? matrix.approve_rp_name : matrix.approve_vf_name;
-        const specEmail = isRP ? matrix.approve_rp_email : matrix.approve_vf_email;
-        const jointName = matrix.approve_vf_rp_name;
-        const jointEmail = matrix.approve_vf_rp_email;
-        
-        const roleLabel = isRP ? 'APPROVER (RP)' : 'APPROVER (VF)';
-        const themeColor = isRP ? '#059669' : '#1e40af';
-
-        // 1. แสดงผู้อนุมัติเฉพาะทาง
-        if (specName && specName !== '-') {
-            const pName = resolvePrefixedName(specName);
-            if (pName && (!query || pName.toLowerCase().includes(query))) {
-                htmlContent += renderOption(pName, roleLabel, themeColor, '⭐', specEmail);
-            }
-        }
-        // 2. แสดงผู้อนุมัติร่วม (VF/RP) หากชื่อไม่ซ้ำกับคนแรก
-        if (jointName && jointName !== '-' && jointName !== specName) {
-            const pJoint = resolvePrefixedName(jointName);
-            if (pJoint && (!query || pJoint.toLowerCase().includes(query))) {
-                htmlContent += renderOption(pJoint, 'APPROVER (VF/RP)', '#7c3aed', '🟣', jointEmail);
-            }
-        }
-    }
-
-    if (renderedCount === 0) {
-        htmlContent += `
-            <div style="padding: 10px; text-align: center; background: ${isDark ? 'rgba(153, 27, 27, 0.1)' : '#fff1f2'};">
-                <div style="font-size: 10.5px; font-weight: 800; color: ${isDark ? '#fca5a5' : '#e11d48'};">
-                    ❌ ไม่พบผู้อนุมัติ ${isRP ? 'RP' : 'VF'} ใน Matrix
-                </div>
+            htmlContent += `<div style="padding: 7px 12px; font-size: 9.5px; font-weight: 950; color: ${color}; background: ${bg}; border-bottom: 1.5px solid ${border}; text-transform: uppercase; display: flex; align-items: center; justify-content: space-between;">
+                <span>🛡️ ${title}</span>
+                <span style="font-size: 8px; background: ${color}; color: #fff; padding: 1.5px 6px; border-radius: 4px; font-weight: 900;">${isRP ? 'RP ONLY' : 'VF ONLY'}</span>
             </div>`;
-    }
-}
-// --------------------------------------------------------
-// 👤 กรณีฟิลด์ Staff ทั่วไป (General Staff Fallback)
-// --------------------------------------------------------
-else {
-    htmlContent += `
-        <div style="padding: 6px 12px; font-size: 10px; font-weight: 900; color: #64748b; background: ${isDark ? '#1e293b' : '#f8fafc'}; border-bottom: 1px solid ${itemBorder};">
-            👤 ALL REGISTERED STAFF
-        </div>`;
 
-    const allStaffList = (typeof MASTER_STAFF_USERS !== 'undefined') ? MASTER_STAFF_USERS : [];
-    allStaffList.forEach(u => {
-        const pName = resolvePrefixedName(u.name);
-        if (pName && (!query || pName.toLowerCase().includes(query) || (u.email && u.email.toLowerCase().includes(query)))) {
-            htmlContent += renderOption(pName, (u.role || 'STAFF').toUpperCase(), '#3b82f6', '👤', u.email);
+            if (matrix) {
+                if (isRP) {
+                    // รายงาน RP: อ่านเฉพาะ Confirm RP เท่านั้น
+                    if (matrix.confirm_rp_name && matrix.confirm_rp_name !== '-') {
+                        const pName = resolvePrefixedName(matrix.confirm_rp_name);
+                        if (pName && (!query || pName.toLowerCase().includes(query))) {
+                            htmlContent += renderOption(pName, 'CONFIRM RP (VENDOR MATRIX)', '#059669', '⭐', matrix.confirm_rp_email);
+                        }
+                    }
+                } else {
+                    // รายงาน VF: อ่านเฉพาะ Confirm VF เท่านั้น
+                    if (matrix.confirm_vf_name && matrix.confirm_vf_name !== '-') {
+                        const pName = resolvePrefixedName(matrix.confirm_vf_name);
+                        if (pName && (!query || pName.toLowerCase().includes(query))) {
+                            htmlContent += renderOption(pName, 'CONFIRM VF (VENDOR MATRIX)', '#1e40af', '⭐', matrix.confirm_vf_email);
+                        }
+                    }
+                }
+            }
+
+            if (renderedCount === 0) {
+                htmlContent += `
+                    <div style="padding: 12px 14px; font-size: 11px; color: ${isDark ? '#fca5a5' : '#991b1b'}; background: ${isDark ? 'rgba(153, 27, 27, 0.2)' : '#fef2f2'}; border: 1px dashed ${isDark ? '#ef4444' : '#f87171'}; border-radius: 8px; margin: 4px; text-align: center;">
+                        <div style="font-weight: 800; font-size: 11.5px; margin-bottom: 2px;">⚠️ ไม่พบผู้ยืนยันสำหรับ Vendor: <strong>${vendorName || 'ยังไม่ระบุ'}</strong></div>
+                        <div style="font-size: 10px; color: ${itemSubColor};">
+                            เอกสาร: <strong>${isRP ? 'Confirm RP (Return Part)' : 'Confirm VF (Vendor Failure)'}</strong><br>
+                            กรุณากำหนดรายชื่อใน Approval Matrix (Admin User Control)
+                        </div>
+                    </div>`;
+            }
         }
-    });
-}
+
+        // --------------------------------------------------------
+        // 🔹 [PART C]: ช่อง APPROVED BY (ผู้อนุมัติตาม APPROVAL MATRIX ของ Vendor เท่านั้น)
+        // --------------------------------------------------------
+        else if (inputEl.id === 'prob-approved-by') {
+            const title = isRP 
+                ? "🟢 APPROVE RP (ผู้อนุมัติรายงาน RP: ตาม VENDOR MATRIX)" 
+                : "🔵 APPROVE VF (ผู้อนุมัติรายงาน VF: ตาม VENDOR MATRIX)";
+            const color = isRP ? (isDark ? "#34d399" : "#059669") : (isDark ? "#60a5fa" : "#1e40af");
+            const bg = isDark ? "rgba(30, 41, 59, 0.9)" : (isRP ? "#f0fdf4" : "#eff6ff");
+            const border = isDark ? "rgba(59, 130, 246, 0.35)" : (isRP ? "#bbf7d0" : "#bfdbfe");
+
+            htmlContent += `<div style="padding: 7px 12px; font-size: 9.5px; font-weight: 950; color: ${color}; background: ${bg}; border-bottom: 1.5px solid ${border}; text-transform: uppercase; display: flex; align-items: center; justify-content: space-between;">
+                <span>👑 ${title}</span>
+                <span style="font-size: 8px; background: ${color}; color: #fff; padding: 1.5px 6px; border-radius: 4px; font-weight: 900;">${isRP ? 'RP ONLY' : 'VF ONLY'}</span>
+            </div>`;
+
+            if (matrix) {
+                if (isRP) {
+                    // รายงาน RP:
+                    // 1. อ่าน Approve RP (เฉพาะ RP เท่านั้น)
+                    if (matrix.approve_rp_name && matrix.approve_rp_name !== '-') {
+                        const pAppr = resolvePrefixedName(matrix.approve_rp_name);
+                        if (pAppr && (!query || pAppr.toLowerCase().includes(query))) {
+                            htmlContent += renderOption(pAppr, 'APPROVE RP (VENDOR MATRIX)', '#059669', '⭐', matrix.approve_rp_email);
+                        }
+                    }
+                    // 2. อ่าน 🟣 Approve VF/RP (ผู้อนุมัติร่วม)
+                    if (matrix.approve_vf_rp_name && matrix.approve_vf_rp_name !== '-' && matrix.approve_vf_rp_name !== matrix.approve_rp_name) {
+                        const pJoint = resolvePrefixedName(matrix.approve_vf_rp_name);
+                        if (pJoint && (!query || pJoint.toLowerCase().includes(query))) {
+                            htmlContent += renderOption(pJoint, '🟣 APPROVE VF/RP (ผู้อนุมัติร่วม)', '#7c3aed', '🟣', matrix.approve_vf_rp_email);
+                        }
+                    }
+                } else {
+                    // รายงาน VF:
+                    // 1. อ่าน Approve VF (เฉพาะ VF เท่านั้น)
+                    if (matrix.approve_vf_name && matrix.approve_vf_name !== '-') {
+                        const pAppr = resolvePrefixedName(matrix.approve_vf_name);
+                        if (pAppr && (!query || pAppr.toLowerCase().includes(query))) {
+                            htmlContent += renderOption(pAppr, 'APPROVE VF (VENDOR MATRIX)', '#1e40af', '⭐', matrix.approve_vf_email);
+                        }
+                    }
+                    // 2. อ่าน 🟣 Approve VF/RP (ผู้อนุมัติร่วม)
+                    if (matrix.approve_vf_rp_name && matrix.approve_vf_rp_name !== '-' && matrix.approve_vf_rp_name !== matrix.approve_vf_name) {
+                        const pJoint = resolvePrefixedName(matrix.approve_vf_rp_name);
+                        if (pJoint && (!query || pJoint.toLowerCase().includes(query))) {
+                            htmlContent += renderOption(pJoint, '🟣 APPROVE VF/RP (ผู้อนุมัติร่วม)', '#7c3aed', '🟣', matrix.approve_vf_rp_email);
+                        }
+                    }
+                }
+            }
+
+            if (renderedCount === 0) {
+                htmlContent += `
+                    <div style="padding: 12px 14px; font-size: 11px; color: ${isDark ? '#fca5a5' : '#991b1b'}; background: ${isDark ? 'rgba(153, 27, 27, 0.2)' : '#fef2f2'}; border: 1px dashed ${isDark ? '#ef4444' : '#f87171'}; border-radius: 8px; margin: 4px; text-align: center;">
+                        <div style="font-weight: 800; font-size: 11.5px; margin-bottom: 2px;">⚠️ ไม่พบผู้อนุมัติสำหรับ Vendor: <strong>${vendorName || 'ยังไม่ระบุ'}</strong></div>
+                        <div style="font-size: 10px; color: ${itemSubColor};">
+                            เอกสาร: <strong>${isRP ? 'Approve RP (Return Part)' : 'Approve VF (Vendor Failure)'}</strong><br>
+                            กรุณากำหนดรายชื่อใน Approval Matrix (Admin User Control)
+                        </div>
+                    </div>`;
+            }
+        }
+        // ฟิลด์ Staff อื่นๆ ทั่วไป
+        else {
+            const allStaffList = (typeof MASTER_STAFF_USERS !== 'undefined') ? MASTER_STAFF_USERS : [];
+            allStaffList.forEach(u => {
+                const pName = resolvePrefixedName(u.name);
+                if (pName && (!query || pName.toLowerCase().includes(query) || (u.email && u.email.toLowerCase().includes(query)))) {
+                    htmlContent += renderOption(pName, (u.role || 'STAFF').toUpperCase(), '#3b82f6', '👤', u.email);
+                }
+            });
+        }
     }
     // ============================================================
     // กรณีที่ 2: ข้อมูลทั่วไป
@@ -36322,20 +33091,15 @@ THIS IS AN AUTOMATED SYSTEM NOTIFICATION.
 }
 
 function checkDeepLinkParams() {
-    if (typeof window.checkDeepLinkParams === 'function' && window.checkDeepLinkParams !== checkDeepLinkParams) {
-        return window.checkDeepLinkParams();
+    const urlParams = new URLSearchParams(window.location.search);
+    const caseId = urlParams.get('caseId');
+    const mode = urlParams.get('mode'); // 'vf' หรือ '8d'
+
+    if (caseId) {
+        console.log(`🔗 Deep Link Detected: ID=${caseId}, Mode=${mode}`);
+        return { caseId, mode };
     }
-    try {
-        const urlParams = new URLSearchParams(window.location.search);
-        return {
-            caseId: urlParams.get('caseId'),
-            mode: urlParams.get('mode'),
-            email: urlParams.get('email'),
-            ctrl: urlParams.get('ctrl')
-        };
-    } catch (e) {
-        return { caseId: null, mode: null, email: null, ctrl: null };
-    }
+    return null;
 }
 
 // --- 4. ฟังก์ชันยกเลิกลายเซ็น (กรณีเซ็นผิดคน) ---
@@ -36437,19 +33201,6 @@ function updateSignButtonStates() {
             approvedSignBtn.innerHTML = 'SIGN';
         }
     }
-
-    // 4. บังคับสีพื้นหลังช่องระบุชื่อเป็นแบบโปร่งใส (กลืนกับกระดาษขาวทางการ) ป้องกัน Dark Mode กลืนสีดำ
-    ['prob-issue-by', 'prob-confirm-by', 'prob-approved-by'].forEach(id => {
-        const inp = document.getElementById(id);
-        if (inp) {
-            inp.style.setProperty('background', 'transparent', 'important');
-            inp.style.setProperty('background-color', 'transparent', 'important');
-            inp.style.setProperty('color', '#000000', 'important');
-            inp.style.setProperty('border', 'none', 'important');
-            inp.style.setProperty('outline', 'none', 'important');
-            inp.style.setProperty('box-shadow', 'none', 'important');
-        }
-    });
 }
 window.updateSignButtonStates = updateSignButtonStates;
 
@@ -36523,10 +33274,9 @@ const renderSigCell = (slot, displayName, sigActive, timestamp) => {
             <div style="position: relative; display: flex; align-items: center; justify-content: space-between; width: 100%; height: 100%; padding: 0 4px; box-sizing: border-box; overflow: visible;">
                 <input type="text" id="prob-${slot}-by" class="vf-name-input"
                        value="${displayName || ''}" 
-                       style="width: ${canSignNow ? '65%' : '100%'}; border: none !important; font-size: 11px; font-weight: 700; color: #000000 !important; outline: none !important; background: transparent !important; background-color: transparent !important; box-shadow: none !important; cursor: pointer;" 
-                       onfocus="this.style.setProperty('background-color', '#eff6ff', 'important'); renderModalAC('staff', this);" 
-                       onblur="this.style.setProperty('background-color', 'transparent', 'important');"
-                       onclick="renderModalAC('staff', this);"
+                       style="width: ${canSignNow ? '65%' : '100%'}; border: none; font-size: 11px; font-weight: 700; color: #1e293b; outline: none; background: transparent; cursor: pointer;" 
+                       onfocus="renderModalAC('staff', this)" 
+                       onclick="renderModalAC('staff', this)"
                        oninput="renderModalAC('staff', this);" 
                        placeholder="${placeholder}"
                        autocomplete="off">
@@ -38485,9 +35235,13 @@ async function deleteCase(id) {
         cancelText: "ยกเลิก",
         onConfirm: async () => {
             try {
-                // 🛡️ ป้องกันรูปภาพหลักฐานหาย: ไม่ลบรูปภาพใน Supabase Storage เมื่อลบเคส 8D
-                // เนื่องจากรูปภาพหลักฐานมาจากเคสต้นทาง (Support Record / Part Line Claim)
-                // การลบรายงาน 8D จะลบเฉพาะข้อมูลรายงานวิเคราะห์ 8D เท่านั้น รูปหลักฐานของเคสหลักยังคงอยู่ปลอดภัย 100%
+                // ลบรูปภาพใน Storage (ถ้ามี)
+                if (target.evidence_img || target.image_url || target.report_data?.evidence_img || target.report_data?.vf_data?.image_url) {
+                    const imgUrl = target.evidence_img || target.image_url || target.report_data?.evidence_img || target.report_data?.vf_data?.image_url;
+                    if (typeof deleteFromSupabaseStorage === 'function') {
+                        await deleteFromSupabaseStorage(imgUrl, 'evidences').catch(err => console.warn('8D storage image delete warning:', err));
+                    }
+                }
 
                 // ส่งคำสั่งลบไปยัง Supabase
                 const { error } = await sqeClient
@@ -38497,7 +35251,7 @@ async function deleteCase(id) {
 
                 if (error) throw error;
 
-                toast("🗑️ ลบรายงาน 8D สำเร็จ (รูปภาพหลักฐานของเคสหลักยังคงอยู่ปลอดภัย)", "success");
+                toast("🗑️ ลบรายงานและไฟล์ในฐานข้อมูลสำเร็จ", "success");
                 
                 // อัปเดตข้อมูลหน้าจอ
                 _cases = _cases.filter(c => c.id !== id);
@@ -38712,8 +35466,8 @@ async function buildPptxPresentation(caseData) {
 
     addFooter(slide1, 1);
 
-// ───────────────────────────────────────────────────────
-    // SLIDE 2: D1 - ASSIGN PERSON IN CHARGE (MASTER FORMAT)
+    // ───────────────────────────────────────────────────────
+    // SLIDE 2: D1 - ASSIGN PERSON IN CHARGE (CLEAN DATA ONLY)
     // ───────────────────────────────────────────────────────
     const slide2 = pptx.addSlide();
     slide2.addText("D1- Assign person in charge", { x: 0.3, y: 0.35, w: 9.6, h: 0.6, fontSize: 28, fontFace: 'Arial Black', bold: true, color: '000000', wrap: false, valign: 'bottom' });
@@ -38723,21 +35477,12 @@ async function buildPptxPresentation(caseData) {
     const s1Data = caseData.report_data?.slide_1 || {};
 
     const buildD1Rows = (isSupplier) => {
-        // หัวตาราง: พื้นหลังสีฟ้า 99BADD, TCTC=สีดำ, Supplier=สีแดง
         let rows = [[{ 
             text: isSupplier ? "SUPPLIER NAME MEMBER" : "TCTC MEMBER", 
-            options: { 
-                colspan: 3, 
-                fill: '99BADD', 
-                color: isSupplier ? 'FF0000' : '000000', 
-                bold: true, 
-                align: 'center', 
-                fontSize: 12, 
-                h: 0.4, 
-                border: { pt: 1, color: '000000' } 
-            } 
+            options: { colspan: 3, fill: 'A7C2DE', color: isSupplier ? 'FF0000' : '000000', bold: true, align: 'center', h: 0.4, border: { pt: 1, color: '000000' } } 
         }]];
 
+        // รายการคำที่ไม่ต้องการให้โชว์ในไฟล์ (คำสั่ง/หัวข้อที่หลุดเข้าไปในช่องกรอก)
         const blacklist = ["D1-", "Assign person in charge", "Fill by CTC", "Supplier name member", "TCTC member", "Fill by Supplier", "Person1", "Person2", "Person3", "Person4", "Person5", "Person6"];
 
         const isCleanVal = (val) => {
@@ -38749,65 +35494,54 @@ async function buildPptxPresentation(caseData) {
         for (let i = 1; i <= 6; i++) {
             const baseIdx = isSupplier ? (i + 5) * 2 : (i - 1) * 2;
             
+            // Default fallbacks for TCTC
             let defaultName = "";
             let defaultRole = "";
             if (!isSupplier) {
-                if (i === 1) { defaultName = "Mr.Pongpan P."; defaultRole = "SUPERVISOR"; }
-                if (i === 2) { defaultName = "Ms.Nipawan J."; defaultRole = "MANAGER"; }
+                if (i === 1) { defaultName = "Ms.Nipawan J."; defaultRole = "Senior Specialist (QAP)"; }
+                if (i === 2) { defaultName = "Mr.Komson N."; defaultRole = "Senior Engineer (QAP)"; }
             }
 
+            // ใช้ข้อมูลที่บันทึกไว้ (report_data.slide_1) เป็นแหล่งเดียวเสมอ ไม่ดึงจาก DOM อีกต่อไป
             let s1Name = (s1Data[`f_${baseIdx}`] || "").replace(/<[^>]*>?/gm, '').trim();
             let nameVal = isCleanVal(s1Name) ? s1Name : "";
 
             let s1Role = (s1Data[`f_${baseIdx + 1}`] || "").replace(/<[^>]*>?/gm, '').trim();
             let roleVal = isCleanVal(s1Role) ? s1Role : "";
 
+            // ถ้ายังว่าง ให้ fallback เป็นค่า default
             if (!nameVal) nameVal = defaultName;
             if (!roleVal) roleVal = defaultRole;
 
-            // แถวที่ 1: Person (RowSpan), ป้าย Name:, ค่าชื่อ (ตัวหนา)
             rows.push([
-                { text: `Person${i}`, options: { rowspan: 2, bold: true, align: 'center', valign: 'middle', border: { pt: 1, color: '000000' }, fontSize: 11 } },
-                { text: "Name:", options: { bold: true, fontSize: 9.5, border: { pt: 1, color: '000000' }, align: 'left', valign: 'middle' } },
-                { text: nameVal, options: { bold: true, fontSize: 11, border: { pt: 1, color: '000000' }, align: 'left', valign: 'middle' } }
+                { text: `Person${i}`, options: { rowspan: 2, bold: true, align: 'center', valign: 'middle', fill: 'F2F2F2', border: { pt: 1, color: '000000' } } },
+                { text: "Name:", options: { bold: true, fontSize: 10, border: { pt: 1, color: '000000' } } },
+                { text: nameVal, options: { color: '000000', fontSize: 10, border: { pt: 1, color: '000000' } } }
             ]);
-            // แถวที่ 2: ป้าย Role:, ค่าตำแหน่ง (สีน้ำเงิน, ตัวพิมพ์ใหญ่, ตัวหนา)
             rows.push([
-                { text: "Role:", options: { bold: true, fontSize: 9.5, border: { pt: 1, color: '000000' }, align: 'left', valign: 'middle' } },
-                { text: roleVal.toUpperCase(), options: { color: '0000FF', bold: true, fontSize: 10, border: { pt: 1, color: '000000' }, align: 'left', valign: 'middle' } }
+                { text: "Role:", options: { bold: true, fontSize: 10, border: { pt: 1, color: '000000' } } },
+                { text: roleVal, options: { color: '444444', fontSize: 10, border: { pt: 1, color: '000000' } } }
             ]);
         }
         return rows;
     };
 
-    // ตั้งค่าความกว้างคอลัมน์ (colW) ให้สมดุลเหมือนในรูป [Person, Label, Value]
-    const tableOpts = { 
-        x: 0.3, 
-        y: 1.45, 
-        w: 6.2, 
-        colW: [0.9, 0.7, 4.6], // ปรับสัดส่วนช่อง Name: และ Role: ให้แคบลง
-        border: { pt: 1, color: '000000' },
-        rowH: 0.28
-    };
-
-    // วาดตารางซ้าย
-    slide2.addTable(buildD1Rows(false), tableOpts);
-    
-    // วาดตารางขวา (เลื่อน x ไปที่ 6.8)
-    slide2.addTable(buildD1Rows(true), { ...tableOpts, x: 6.8 });
+    slide2.addTable(buildD1Rows(false), { x: 0.3, y: 1.5, w: 6.2, colW: [1.0, 0.8, 4.4] });
+    slide2.addTable(buildD1Rows(true), { x: 6.8, y: 1.5, w: 6.2, colW: [1.0, 0.8, 4.4] });
 
     addFooter(slide2, 2);
 
-// ───────────────────────────────────────────────────────
-    // SLIDE 3: D2 - DEFINE THE PROBLEM (ปรับเฉพาะตารางให้ขยายเท่ารูปภาพ)
+/// ───────────────────────────────────────────────────────
+    // SLIDE 3: D2 - DEFINE THE PROBLEM (ULTIMATE PIXEL PERFECT)
     // ───────────────────────────────────────────────────────
     const slide3 = pptx.addSlide();
 
-    // 1. ส่วนหัวสไลด์ (Header & Divider) - คงเดิม
+    // 1. ส่วนหัวสไลด์ (Header & Divider)
     slide3.addText("D2-Define the Problem", { 
         x: 0.3, y: 0.35, w: 9.6, h: 0.6, fontSize: 28, fontFace: 'Arial Black', bold: true, color: '000000', wrap: false, valign: 'bottom' 
     });
 
+    // Tag Box: พื้นหลังน้ำเงิน ตัวอักษรเหลืองสด มีขอบดำ 1pt
     slide3.addText("<FILL BY CTC >", { 
         x: 11.2, y: 0.45, w: 1.8, h: 0.4, 
         fontSize: 12, bold: true, color: 'FFFF00', fill: { color: '0000FF' }, 
@@ -38815,81 +35549,136 @@ async function buildPptxPresentation(caseData) {
         border: { pt: 1, color: '000000' }
     });
 
+    // เส้นคั่นสีน้ำเงินเข้ม หนา 6pt ยาวเกือบชิดขอบ (12.8 นิ้ว)
     slide3.addShape(pptx.ShapeType.line, { 
         x: 0.3, y: 1.0, w: 12.8, h: 0, 
         line: { color: '003366', width: 6.0 } 
     });
 
-    // --- LOGIC: DATA PREPARATION ---
+    // --- LOGIC: SMART PARSING (แยกข้อมูลจากหัวข้อปัญหาหน้าแรก) ---
     const rawTitle = caseData.problem_title || "";
     const parsedD2 = parseProblemTitleForD2(rawTitle, caseData);
-    const ng = Number(caseData.ng_qty) || 0;
-    const lot = Number(caseData.lot_no) || 1;
-    const defectPct = ((ng / lot) * 100).toFixed(2) + " %";
-    const exportDate = new Date().toISOString().split('T')[0]; 
 
-    const valStyle = (txt, color = '000000') => {
+    let pName = parsedD2.partName;
+    let dNo   = parsedD2.drawingNo;
+    let supp  = parsedD2.supplier;
+    let dName = parsedD2.defectName;
+
+    const exportDate = new Date().toISOString().split('T')[0]; 
+    const valStyle = (txt, color = '1e293b') => {
         return { text: txt || "-", options: { bold: true, color: color, fontSize: 10.5 } };
     };
 
-    // 2. ปรับปรุงตาราง (ขยาย rowH เพื่อให้ขอบล่างจบที่ y: 6.70)
-    // (6.70 - 1.25) / 13 แถว = 0.419 -> ใช้ 0.42 เพื่อความแม่นยำ
+    // 2. การสร้างตารางข้อมูลด้านซ้าย (Left Table)
     const d2Rows = [
         [{ text: "VF/RP No.", options: { fill: '4169E1', color: 'FFFFFF', bold: true, fontSize: 12 } }, 
          { text: caseData.id, options: { fill: '4169E1', color: 'FFFFFF', bold: true, fontSize: 12 } }],
         ["Issue Date",         valStyle(new Date(caseData.created_at).toLocaleDateString('en-GB'))],
         ["Model",              valStyle("-")],
-        ["Part Name",          valStyle(parsedD2.partName.toUpperCase())],
-        ["Drawing No.",        valStyle(parsedD2.drawingNo)],
+        ["Part Name",          valStyle(pName.toUpperCase())],
+        ["Drawing No.",        valStyle(dNo)],
         ["Part Group",         valStyle(caseData.part_group || "Mold Part")],
-        ["Supplier",           valStyle(parsedD2.supplier, '0000FF')], 
-        ["Defect name",        valStyle(parsedD2.defectName, 'FF0000')], 
-        ["Lot size/Used Q'ty", valStyle(`${ng} / ${lot} Pcs.`)],
-        ["Defect Q'ty (%)",    valStyle(defectPct)],
-        ["Trouble Rank",       valStyle("B", 'FF0000')], 
-        ["Inspection Date",    valStyle(exportDate)], 
+        ["Supplier",           valStyle(supp, '0000FF')], // สีน้ำเงินหนา
+        ["Defect name",        valStyle(dName, 'FF0000')], // สีแดงหนา
+        ["Lot size/Used Q'ty", valStyle(`${caseData.ng_qty} / ${caseData.lot_no} Pcs.`)],
+        ["Defect Q'ty (%)",    valStyle(((caseData.ng_qty/caseData.lot_no)*100 || 0).toFixed(2) + " %")],
+        ["Trouble Rank",       valStyle("B", 'FF0000')], // สีแดงหนา
+        ["Inspection Date",    valStyle(exportDate)], // วันที่กด Export
         ["Defect Found Area",  valStyle("Line claim")]
     ];
 
     slide3.addTable(d2Rows, { 
         x: 0.3, y: 1.25, w: 4.3, colW: [1.6, 2.7],
-        rowH: 0.42, // << กำหนดความสูงให้ทุกช่องเท่ากันและขยายลงมาเท่าภาพ
         fontSize: 10.5, border: { pt: 1, color: '000000' }, valign: 'middle'
     });
 
-    // 3. ส่วนหัวข้อรูปภาพ (คงเดิม)
-    slide3.addText("DESCRIBE OF DEFECT ", { x: 4.95, y: 1.4, fontSize: 16, bold: true, color: '000000' });
-    slide3.addText("(PICTURE AND JUDGEMENT METHOD)", { 
-        x: 7.2, y: 1.3, w: 4.1, h: 0.35, fontSize: 12, bold: true, italic: true, color: 'FF0000', fill: { color: 'FFFF00' }, valign: 'middle'
+    // 3. ส่วนแสดงหัวข้อรูปภาพพร้อม "แถบไฮไลท์สีเหลือง"
+    // ส่วนที่ 1: ตัวหนังสือสีดำปกติ
+    slide3.addText("DESCRIBE OF DEFECT ", { 
+        x: 4.95, y: 1.3, fontSize: 16, bold: true, color: '000000' 
     });
 
-    // 4. การจัดการรูปภาพ (คงเดิมตามตำแหน่งและขนาดที่คุณกำหนดไว้)
+    // ส่วนที่ 2: ตัวหนังสือแดง บนแถบสีเหลือง (Highlight)
+    slide3.addText("(PICTURE AND JUDGEMENT METHOD)", { 
+        x: 7.2, y: 1.3, w: 4.1, h: 0.35,
+        fontSize: 12, bold: true, italic: true, color: 'FF0000',
+        fill: { color: 'FFFF00' }, // ใส่สีเหลืองในกล่อง
+        valign: 'middle'
+    });
+
+    // 4. การจัดการรูปภาพ (High-Fidelity Auto Capture / Direct Image Support พร้อมรักษาสัดส่วนภาพไม่ให้ยืดเต็มกล่อง)
     try {
         let imageAdded = false;
         const boxX = 4.95, boxY = 1.7, boxW = 8.05, boxH = 5.0;
+
+        // ฟังก์ชันช่วยคำนวณตำแหน่งและขนาดรูปภาพให้พอดีกับกรอบโดยรักษาสัดส่วน (Aspect Ratio)
+        const getFitPos = (imgW, imgH) => {
+            if (!imgW || !imgH) return { x: boxX, y: boxY, w: boxW, h: boxH };
+            const imgAR = imgW / imgH;
+            const boxAR = boxW / boxH;
+            let finalW, finalH, finalX, finalY;
+            if (imgAR > boxAR) {
+                finalW = boxW;
+                finalH = boxW / imgAR;
+                finalX = boxX;
+                finalY = boxY + (boxH - finalH) / 2;
+            } else {
+                finalH = boxH;
+                finalW = boxH * imgAR;
+                finalX = boxX + (boxW - finalW) / 2;
+                finalY = boxY;
+            }
+            return { x: finalX, y: finalY, w: finalW, h: finalH };
+        };
+
+        const calcImageFit = (srcUrl) => {
+            return new Promise((resolve) => {
+                const img = new Image();
+                img.onload = () => resolve(getFitPos(img.width, img.height));
+                img.onerror = () => resolve({ x: boxX, y: boxY, w: boxW, h: boxH });
+                img.src = srcUrl;
+            });
+        };
+
+        // 4.1 พยายามดึงรูปภาพจาก caseData โดยตรง
         const rawImgSrc = caseData.report_data?.evidence_img || caseData.evidence_img || caseData.image_url || "";
-        
         if (rawImgSrc) {
             const base64Data = await _pptGetImageDataUrl(rawImgSrc);
             if (base64Data) {
-                // คำนวณรักษาสัดส่วนภาพ (คงเดิม)
-                const img = new Image();
-                img.src = base64Data;
-                const getFitPos = (imgW, imgH) => {
-                    const imgAR = imgW / imgH; const boxAR = boxW / boxH;
-                    let finalW, finalH, finalX, finalY;
-                    if (imgAR > boxAR) { finalW = boxW; finalH = boxW / imgAR; finalX = boxX; finalY = boxY + (boxH - finalH) / 2; }
-                    else { finalH = boxH; finalW = boxH * imgAR; finalX = boxX + (boxW - finalW) / 2; finalY = boxY; }
-                    return { x: finalX, y: finalY, w: finalW, h: finalH };
-                };
-                const pos = getFitPos(img.width || 800, img.height || 100);
-                slide3.addImage({ data: base64Data, x: pos.x, y: pos.y, w: pos.w, h: pos.h, sizing: { type: 'contain', w: pos.w, h: pos.h } });
+                const pos = await calcImageFit(base64Data);
+                slide3.addImage({
+                    data: base64Data,
+                    x: pos.x, y: pos.y, w: pos.w, h: pos.h,
+                    sizing: { type: 'contain', w: pos.w, h: pos.h }
+                });
                 imageAdded = true;
+            }
+        }
+
+        // 4.2 ถ้าใน caseData ไม่มี หรือแปลงไม่สำเร็จ ให้แคปเจอร์จากหน้าเว็บถ้าเปิดสไลด์อยู่
+        if (!imageAdded) {
+            const photoArea = document.querySelector('.slide-page-paper div[style*="border: 2.5px solid"]') || 
+                              document.querySelector('.slide-page-paper div[style*="border: 2px solid"]') ||
+                              document.querySelector('.slide-page-paper div[style*="background-image"]');
+            if (photoArea) {
+                const canvas = await html2canvas(photoArea, {
+                    useCORS: true, allowTaint: true, scale: 3, backgroundColor: "#ffffff"
+                });
+                const imgBase64 = canvas.toDataURL("image/png");
+                if (imgBase64) {
+                    const pos = await calcImageFit(imgBase64);
+                    slide3.addImage({
+                        data: imgBase64,
+                        x: pos.x, y: pos.y, w: pos.w, h: pos.h,
+                        sizing: { type: 'contain', w: pos.w, h: pos.h }
+                    });
+                    imageAdded = true;
+                }
             }
         }
     } catch (err) { console.error("Capture Error:", err); }
 
-    // วาดกรอบสี่เหลี่ยมสีดำล้อมรอบรูปภาพ (จบที่ y: 6.70 คงเดิม)
+    // วาดกรอบสี่เหลี่ยมสีดำล้อมรอบรูปภาพ
     slide3.addShape(pptx.ShapeType.rect, { 
         x: 4.95, y: 1.7, w: 8.05, h: 5.0, 
         line: { color: '000000', width: 1.5 }, fill: null 
@@ -39733,20 +36522,24 @@ async function buildPptxPresentation(caseData) {
         line: { color: '003366', width: 6.0 } 
     });
 
-    // --- ส่วนที่แก้ไข: รวมหัวข้อและเนื้อหาเป็น Table เพื่อให้เส้นขอบมาครบ ---
-    
-    // ฝั่งซ้าย: How to avoid recurrence...
+    // Top Split Section (How to avoid)
+    slide14.addText("How to avoid recurrence this problem in the future ?", {
+        x: 0.3, y: 1.08, w: 6.3, h: 0.32,
+        fontSize: 10, bold: true, fill: { color: 'B4C7E7' }, color: '000000',
+        align: 'left', valign: 'middle', border: { pt: 1, color: '000000' }, margin: [0, 8, 0, 8]
+    });
     const d7HowText = "-Add rack packing std.\n-Rev.WI-SP01-01 to prohibit use of temporary racks...\n-Provide training WI-SP01-01 to the Production...\n-Rev. WI-QC03-01 to prohibit use of temporary racks...\n-Provide training WI-QC03-01 to the ipqc and oqc...";
-    
-    slide14.addTable([
-        [{ text: "How to avoid recurrence this problem in the future ?", options: { fill: 'B4C7E7', bold: true, fontSize: 10, h: 0.32 } }],
-        [{ text: d7HowText, options: { fontSize: 9, fontFace: 'Arial', h: 0.95, valign: 'top', margin: [4, 8, 4, 8] } }]
-    ], {
-        x: 0.3, y: 1.08, w: 6.3,
-        border: { pt: 1, color: '000000' }
+    slide14.addText(d7HowText, {
+        x: 0.3, y: 1.40, w: 6.3, h: 0.95,
+        fontSize: 9, fontFace: 'Arial', color: '000000',
+        valign: 'top', border: { pt: 1, color: '000000' }, margin: [4, 8, 4, 8]
     });
 
-    // ฝั่งขวา: Risk part has similar structure...
+    slide14.addText("Risk part has similar structure/process and Action plan.", {
+        x: 6.8, y: 1.08, w: 6.3, h: 0.32,
+        fontSize: 10, bold: true, fill: { color: 'B4C7E7' }, color: '000000',
+        align: 'left', valign: 'middle', border: { pt: 1, color: '000000' }, margin: [0, 8, 0, 8]
+    });
     const rightRiskHeader14 = [
         { text: "TTL Q'ty", options: { bold: true, align: 'center', valign: 'middle', fill: 'D9E1F2', color: '000000' } },
         { text: "Action", options: { bold: true, align: 'center', valign: 'middle', fill: 'D9E1F2', color: '000000' } },
@@ -39757,20 +36550,13 @@ async function buildPptxPresentation(caseData) {
         { text: "", options: { align: 'center', valign: 'middle', fill: 'FFFFFF' } },
         { text: "", options: { align: 'center', valign: 'middle', fill: 'FFFFFF' } }
     ];
-
-    slide14.addTable([
-        [{ text: "Risk part has similar structure/process and Action plan.", options: { colspan: 3, fill: 'B4C7E7', bold: true, fontSize: 10, h: 0.32, align: 'left' } }],
-        rightRiskHeader14,
-        rightRiskRow14
-    ], {
-        x: 6.8, y: 1.08, w: 6.3,
+    slide14.addTable([rightRiskHeader14, rightRiskRow14], {
+        x: 6.8, y: 1.40, w: 6.3,
         colW: [1.3, 3.2, 1.8],
-        rowH: [0.32, 0.30, 0.65],
+        rowH: [0.30, 0.65],
         fontSize: 9.5, fontFace: 'Arial',
         border: { pt: 1, color: '000000' }
     });
-
-    // --- กลับมาใช้โค้ดเดิมของคุณด้านล่าง ---
 
     slide14.addText("Has the necessary document been revised/ updated ?", {
         x: 0.3, y: 2.42, w: 12.8, h: 0.28,
@@ -40828,102 +37614,82 @@ if (_currentSlide === 0) {
         // ==========================================
         // แผ่นที่ 2: D1- Assign person in charge
         // ==========================================
-        // ==========================================
-// แผ่นที่ 2: D1- Assign person in charge (ฉบับ Auto-Sync Name & Role จากฐานข้อมูล)
-// ==========================================
-else if (_currentSlide === 1) {
-    const vf = c.report_data?.vf_data || {};
-    const s1Saved = c.report_data?.slide_1 || {};
-
-    // 🎯 1. ระบบรวบรวมรายชื่อผู้ลงนามและสิทธิ์จริงจากฐานข้อมูล (Deduplication Logic)
-    const collectedTctc = new Map();
-    const rawSigners = [vf.issue_by, vf.confirm_by, vf.approved_by];
-
-    rawSigners.forEach(name => {
-        if (name && name !== '-' && name !== '') {
-            const email = getEmailByStaffName(name).toLowerCase().trim();
-            // ถ้ายังไม่มีอีเมลนี้ในรายการ ให้เพิ่มเข้าไป (กันชื่อซ้ำ)
-            if (!collectedTctc.has(email)) {
-                const dbUser = window._dbUsersRoleMap ? window._dbUsersRoleMap.get(email) : null;
-                // ดึง Label ตำแหน่งจากสิทธิ์ใน DB (เช่น MANAGER, ADMIN)
-                const roleInfo = (typeof window.formatDbRoleToBadge === 'function')
-                    ? window.formatDbRoleToBadge(dbUser?.role || 'Staff')
-                    : { label: 'STAFF' };
-                
-                collectedTctc.set(email, { name: name, role: roleInfo.label });
-            }
-        }
-    });
-
-    // แปลง Map เป็น Array เพื่อนำไปวนลูปใส่ตาราง
-    const tctcList = Array.from(collectedTctc.values());
-
-    const renderTable = (title, isSupplier = false) => {
-        let rowsHtml = '';
-        for (let i = 1; i <= 6; i++) {
-            const baseIdx = isSupplier ? (i + 5) * 2 : (i - 1) * 2;
-            
-            let nameVal = "";
-            let roleVal = "";
-
-            if (!isSupplier) {
-                // --- ฝั่ง TCTC: ดึงจากรายชื่อผู้ลงนามที่รวบรวมไว้ก่อน ---
-                if (tctcList[i-1]) {
-                    nameVal = tctcList[i-1].name;
-                    roleVal = tctcList[i-1].role;
-                } else {
-                    // ถ้าในใบงานยังไม่มีคนเซ็น ให้ดึงจากที่เคยพิมพ์ค้างไว้ในสไลด์ (Draft)
-                    nameVal = (s1Saved[`f_${baseIdx}`] || "").replace(/<[^>]*>?/gm, '').trim();
-                    roleVal = (s1Saved[`f_${baseIdx + 1}`] || "").replace(/<[^>]*>?/gm, '').trim();
+        else if (_currentSlide === 1) {
+            const s1Saved = c.report_data?.slide_1 || {};
+            const blacklist = ["D1-", "Assign person in charge", "Fill by CTC", "Supplier name member", "TCTC member", "Fill by Supplier", "Person1", "Person2", "Person3", "Person4", "Person5", "Person6"];
+            const getS1Val = (idx, defaultVal = "") => {
+                let raw = s1Saved[`f_${idx}`];
+                if (raw !== undefined && raw !== null) {
+                    const cleanText = raw.replace(/<[^>]*>?/gm, '').trim();
+                    if (blacklist.some(b => cleanText.toLowerCase().includes(b.toLowerCase()))) {
+                        return defaultVal;
+                    }
+                    return raw;
                 }
-            } else {
-                // --- ฝั่ง Supplier: ดึงจากข้อมูลที่บันทึกค้างไว้ในสไลด์ ---
-                nameVal = (s1Saved[`f_${baseIdx}`] || "").replace(/<[^>]*>?/gm, '').trim();
-                roleVal = (s1Saved[`f_${baseIdx + 1}`] || "").replace(/<[^>]*>?/gm, '').trim();
-            }
+                return defaultVal;
+            };
 
-            rowsHtml += `
-                <tr style="height: 27px;">
-                    <td rowspan="2" style="width: 25%; text-align: center; font-weight: 950; border: 1.2px solid #000; font-size: 11px; background: #fff; color: #000;">Person${i}</td>
-                    <td style="width: 15%; font-weight: 900; border: 1.2px solid #000; padding-left: 5px; font-size: 10px; background: #fff; color: #000;">Name:</td>
-                    <td contenteditable="true" style="border: 1.2px solid #000; padding-left: 8px; font-size: 11px; font-weight: 700; color: #000; outline: none; background:#fff;">${nameVal}</td>
-                </tr>
-                <tr style="height: 27px;">
-                    <td style="font-weight: 900; border: 1.2px solid #000; padding-left: 5px; font-size: 10px; background: #fff; color: #000;">Role:</td>
-                    <td contenteditable="true" style="border: 1.2px solid #000; padding-left: 8px; font-size: 11px; font-weight: 800; color: #2563eb; outline: none; background:#fff;">${roleVal}</td>
-                </tr>`;
-        }
+            const renderTable = (title, isSupplier = false) => `
+                <table style="width:100%; border-collapse: collapse; border: 1.5px solid #000; table-layout: fixed; flex: 1;">
+                    <thead style="background: #99badd;">
+                        <tr>
+                            <th colspan="3" style="padding: 6px 5px; border: 1.2px solid #000; font-size: 13px; font-weight: 900; text-align: center; color: ${isSupplier ? '#FF0000' : '#000'}; text-transform: uppercase; outline: none;">
+                                ${title}
+                            </th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${[1, 2, 3, 4, 5, 6].map(i => {
+                            const baseIdx = isSupplier ? (i + 5) * 2 : (i - 1) * 2;
+                            let defaultName = "";
+                            let defaultRole = "";
+                            if (!isSupplier) {
+                                if (i === 1) { defaultName = "Ms.Nipawan J."; defaultRole = "Senior Specialist (QAP)"; }
+                                if (i === 2) { defaultName = "Mr.Komson N."; defaultRole = "Senior Engineer (QAP)"; }
+                            }
+                            const initialName = getS1Val(baseIdx, defaultName);
+                            const initialRole = getS1Val(baseIdx + 1, defaultRole);
 
-        return `
-            <table style="width:100%; border-collapse: collapse; border: 1.5px solid #000; table-layout: fixed; flex: 1;">
-                <thead style="background: #99badd;">
-                    <tr>
-                        <th colspan="3" style="padding: 6px 5px; border: 1.2px solid #000; font-size: 13px; font-weight: 900; text-align: center; color: #000; text-transform: uppercase;">
-                            ${title}
-                        </th>
-                    </tr>
-                </thead>
-                <tbody>${rowsHtml}</tbody>
-            </table>`;
-    };
+                            return `
+                            <tr style="height: 27px;">
+                                <td rowspan="2" style="width: 25%; text-align: center; font-weight: 950; border: 1.2px solid #000; font-size: 11px; background: #fff; color: #000; outline: none;">Person${i}</td>
+                                <td style="width: 15%; font-weight: 900; border: 1.2px solid #000; padding-left: 5px; font-size: 10px; background: #fff; color: #000;">Name:</td>
+                                <td contenteditable="true" style="border: 1.2px solid #000; padding-left: 8px; font-size: 11px; font-weight: 700; color: #000; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; outline: none;">${initialName}</td>
+                            </tr>
+                            <tr style="height: 27px;">
+                                <td style="font-weight: 900; border: 1.2px solid #000; padding-left: 5px; font-size: 10px; background: #fff; color: #000;">Role:</td>
+                                <td contenteditable="true" style="border: 1.2px solid #000; padding-left: 8px; font-size: 11px; font-weight: 700; color: #475569; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; outline: none;">${initialRole}</td>
+                            </tr>
+                        `}).join('')}
+                    </tbody>
+                </table>`;
 
-    mainContent = `
-        <div style="flex: 1; min-height: 0; display: flex; flex-direction: column; width: 100%;">
-            <div style="display: flex; justify-content: space-between; align-items: baseline; width: 100%; margin-bottom: 5px; flex-shrink: 0;">
-                <h1 style="font-size: 32px; font-weight: 950; margin: 0; color: #000; letter-spacing: -1px; outline: none;">D1-Assign person in charge</h1>
-                <div style="background: #0000FF; color: #FFFF00; padding: 3px 12px; font-weight: 950; font-size: 11px; border: 1.2px solid #000; text-transform: uppercase; border-radius: 2px;">
-                    &lt;Fill by CTC &amp; Supplier&gt;
+            mainContent = `
+                <div style="flex: 1; min-height: 0; display: flex; flex-direction: column; width: 100%;">
+                    <div style="display: flex; justify-content: space-between; align-items: baseline; width: 100%; margin-bottom: 5px; flex-shrink: 0; overflow: hidden;">
+                        <h1 style="font-size: 32px; font-weight: 950; margin: 0; color: #000; letter-spacing: -1px; white-space: nowrap; flex: 1; outline: none;">
+                            D1-Assign person in charge
+                        </h1>
+                        <div style="background: #0000FF; color: #FFFF00; padding: 3px 12px; font-weight: 950; font-size: 11px; border: 1.2px solid #000; text-transform: uppercase; flex-shrink: 0; margin-left: 15px; outline: none; border-radius: 2px;">
+                            &lt;Fill by CTC &amp; Supplier&gt;
+                        </div>
+                    </div>
+                    <div style="width: 100%; height: 5px; background: #003366; margin-bottom: 15px; flex-shrink: 0;"></div>
+
+                    <div style="flex: 1; min-height: 0; display: flex; gap: 25px; align-items: flex-start; justify-content: space-between; width: 100%; overflow: hidden;">
+                        <div style="flex: 1; min-width: 0;">
+                            ${renderTable('TCTC MEMBER', false)}
+                        </div>
+                        <div style="flex: 1; min-width: 0;">
+                            ${renderTable('SUPPLIER NAME MEMBER', true)}
+                        </div>
+                    </div>
                 </div>
-            </div>
-            <div style="width: 100%; height: 5px; background: #003366; margin-bottom: 15px; flex-shrink: 0;"></div>
-
-            <div style="flex: 1; min-height: 0; display: flex; gap: 25px; align-items: flex-start; width: 100%;">
-                <div style="flex: 1;">${renderTable('TCTC MEMBER', false)}</div>
-                <div style="flex: 1;">${renderTable('SUPPLIER NAME MEMBER', true)}</div>
-            </div>
-        </div>
-    `;
-}
+            `;
+        }
+// ==========================================
+// แผ่นที่ 3: D2- Define the Problem (ฉบับ Responsive ป้องกันตารางล้น 100%)
+// ==========================================
 // ==========================================
 // แผ่นที่ 3: D2- Define the Problem (ฉบับแก้ปัญหาตัวหนังสือจมในโหมดมืด)
 // ==========================================
@@ -42213,7 +38979,6 @@ if (typeof window !== 'undefined') {
         saveClaimFormDraft, triggerClaimFormAutoDraft, restoreClaimFormDraft, clearClaimFormDraft, initClaimFormAutoDraftListeners,
         backgroundSync, syncAllPendingData, editRecord, cloneRecord, confirmDelete, showCustomConfirmDialog,
         showModal, closeModal, getFilteredRecords, filterTable, debounceSearch,
-        handleFilterSearchKeydown, smartMatchRecord, getRecordSearchBlob,
         get8DCaseForRecord, create8DFromClaimRecord, openReportFromRecord,
         clearFilterSearch, executeGlobalSearch, searchTable, buildRow, renderTable,
         handleTableScroll, switchSubTerminal, switchPage, applyLanguage, fetchWAPData,
@@ -42249,13 +39014,6 @@ if (typeof window !== 'undefined') {
 
         // --- ระบบ Local Data Backup Hub ---
         LocalBackupSystem,
-
-        // --- ระบบ Browser Full-Screen API Controller ---
-        FullScreenManager,
-        toggleFullScreen,
-        requestFullScreen,
-        exitFullScreen,
-        isFullScreenActive,
 
         updateAllModuleFilters, showPartAC, selectPartAC, calcNG,
         filterLoginStaffByDept, updatePassStrength, renderEmployeeLoginDropdown,
@@ -44319,8 +41077,8 @@ const calFieldAliases = {
     Month:['Month', 'Month', 'month', 'เดือน'],
 };
 
-// 2. ฟังก์ชันเรียกหน้าต่างเลือกไฟล์ Calibration
-function triggerCalImport() {
+// 2. ฟังก์ชันเรียกหน้าต่างเลือกไฟล์
+function triggerImport() {
     const calInp = document.getElementById('cal-import-input');
     if (calInp && typeof calInp.click === 'function') {
         calInp.click();
@@ -44329,7 +41087,7 @@ function triggerCalImport() {
     }
 }
 
-async function handleCalImport(event) {
+async function handleImport(event) {
     const file = event.target.files[0];
     if (!file) return;
 

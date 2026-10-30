@@ -12957,6 +12957,26 @@ let dbActiveTab = 'overview';
 let charts = { yield: null, trend: null }; // ของเดิมที่มีอยู่
 let execCharts = { trend: null, part: null, pie: null }; // เพิ่มบรรทัดนี้เข้าไป
 
+function getClaimQuantity(record) {
+    const quantity = Number(String(record?.qty ?? 0).replace(/,/g, '').trim());
+    return Number.isFinite(quantity) ? quantity : 0;
+}
+
+function getClaimLotKey(record, fallbackIndex) {
+    const ref = String(record?.ref || '').trim().toUpperCase();
+    if (ref) return `ref:${ref}`;
+    return `record:${record?.id ?? fallbackIndex}`;
+}
+
+function getClaimJudgmentCategory(record) {
+    const judgment = String(record?.judgment || '').toUpperCase().trim();
+    if (judgment === 'CAN USE' || judgment === 'OK' || judgment.includes('CAN USE')) return 'OK';
+    if (judgment === 'SF' || judgment.includes('SPECIAL FOCUS')) return 'SF';
+    if (judgment === 'CTC' || judgment.includes('CHARGE')) return 'CTC';
+    if (judgment.includes('VENDOR') || judgment.includes('SUPPLIER')) return 'VENDOR';
+    return 'OK';
+}
+
 function refreshClaimDashboard() {
     // [CLEANUP] ล้างอนิเมชั่นเก่า
     gsap.killTweensOf(".cockpit-grid > div, .kpi-card-wrap, .chart-card, .trend-stat-val, [id*='-footer-']");
@@ -12980,40 +13000,33 @@ function refreshClaimDashboard() {
         return matchDate && matchVendor;
     });
 
-    const getQty = (arr) => arr.reduce((sum, r) => sum + (parseFloat(r.qty) || 0), 0);
-    const getLots = (arr) => new Set(arr.map(r => r.ref).filter(Boolean)).size;
+    const getQty = (arr) => arr.reduce((sum, r) => sum + getClaimQuantity(r), 0);
+    const getLots = (arr) => new Set(arr.map((r, index) => getClaimLotKey(r, index))).size;
 
     const getUnitSummary = (arr) => {
         const map = {};
         arr.forEach(r => {
             const unit = (r.unit || 'PCS').trim().toUpperCase();
-            const q = parseFloat(r.qty) || 0;
+            const q = getClaimQuantity(r);
             map[unit] = (map[unit] || 0) + q;
         });
         return map;
     };
 
     const totalQty = getQty(filtered);
-    const totalRows = filtered.length; 
     const totalLots = getLots(filtered);
 
     // --- [1. KPI หลัก] ---
     animateValue('kpi-total', 0, totalQty, 1200);
-    animateValue('kpi-total-lots', 0, totalRows, 1200);
+    animateValue('kpi-total-lots', 0, totalLots, 1200);
     if (typeof renderKpiTotalSparkline === 'function') {
         renderKpiTotalSparkline(filtered);
     }
     
     // --- [2. Fault Cards (SF, CTC, OK, Vendor)] ---
-    const updateFaultCard = (prefix, judgmentKey) => {
-        const subSet = filtered.filter(r => {
-            const j = (r.judgment || '').toUpperCase().trim();
-            if (prefix === 'ok') return j === 'CAN USE' || j === 'OK';
-            if (prefix === 'vendor') return j.includes('VENDOR');
-            if (prefix === 'sf') return j === 'SF';
-            if (prefix === 'ctc') return j === 'CTC';
-            return j === judgmentKey;
-        });
+    const categoryByPrefix = { ok: 'OK', sf: 'SF', ctc: 'CTC', vendor: 'VENDOR' };
+    const updateFaultCard = (prefix) => {
+        const subSet = filtered.filter(r => getClaimJudgmentCategory(r) === categoryByPrefix[prefix]);
         const qty = getQty(subSet);
         const lots = getLots(subSet);
         const ppm = totalQty > 0 ? Math.round((qty / totalQty) * 1000000) : 0;
@@ -13047,15 +13060,10 @@ function refreshClaimDashboard() {
         }
     };
 
-    ['sf', 'ctc', 'ok', 'vendor'].forEach(k =>
-        updateFaultCard(k, k === 'ok' ? 'CAN USE' : k.toUpperCase().includes('VENDOR') ? 'VENDOR FAULT' : k.toUpperCase())
-    );
+    ['sf', 'ctc', 'ok', 'vendor'].forEach(updateFaultCard);
 
     // --- [3. Yield & Speedometer Calculation] ---
-    const okQty = getQty(filtered.filter(r => {
-        const j = (r.judgment || '').toUpperCase().trim();
-        return j === 'CAN USE' || j === 'OK';
-    }));
+    const okQty = getQty(filtered.filter(r => getClaimJudgmentCategory(r) === 'OK'));
     const yieldRate = totalQty > 0 ? (okQty / totalQty) * 100 : 0;
     
     // ✅ เรียกใช้ฟังก์ชันหน้าปัดตรงนี้!
@@ -13065,22 +13073,6 @@ function refreshClaimDashboard() {
     animateValue('yield-pill', 0, yieldRate, 1200, 1, "%");
 
     // --- [4. Trend Stats & Charts] ---
-    const monthStats = new Array(12).fill(0);
-    if (Array.isArray(filtered)) {
-        filtered.forEach(r => {
-            if (!r || !r.date) return;
-            const m = new Date(r.date).getMonth();
-            if (m >= 0 && m < 12) {
-                monthStats[m] += (parseFloat(r.qty) || 0);
-            }
-        });
-    }
-    
-    const activeMonths = monthStats.filter(v => v > 0);
-    animateValue('trend-max', 0, monthStats.length ? Math.max(...monthStats, 0) : 0, 1000);
-    animateValue('trend-min', 0, activeMonths.length ? Math.min(...activeMonths) : 0, 1000);
-    animateValue('trend-avg', 0, activeMonths.length ? Math.round(activeMonths.reduce((a, b) => a + b, 0) / activeMonths.length) : 0, 1000);
-
     // Trigger ฟังก์ชันวาดกราฟอื่นๆ
     if (typeof renderDashboardCharts === 'function') renderDashboardCharts(yieldRate, filtered);
     if (typeof renderPareto === 'function') renderPareto(filtered);
@@ -13155,22 +13147,11 @@ function renderKpiTotalSparkline(records) {
                     if (diffHours >= 0 && diffHours < 24) {
                         const idx = 23 - diffHours;
                         if (hourlyData[idx]) {
-                            hourlyData[idx].qty += (parseFloat(r.qty) || 1);
+                            hourlyData[idx].qty += getClaimQuantity(r);
                         }
                     }
                 }
             }
-        });
-    }
-
-    // Fallback: If no hourly timestamp alignment found, simulate organic production wave based on total
-    const totalQty = records ? records.reduce((sum, r) => sum + (parseFloat(r.qty) || 0), 0) : 0;
-    const hasData = hourlyData.some(d => d.qty > 0);
-    if (!hasData) {
-        const base = totalQty > 0 ? Math.ceil(totalQty / 24) : 12;
-        hourlyData.forEach((d, idx) => {
-            const wave = Math.sin(idx / 2.5) * (base * 0.45) + Math.cos(idx / 1.8) * (base * 0.25);
-            d.qty = Math.max(3, Math.round(base + wave));
         });
     }
 
@@ -13389,7 +13370,7 @@ function renderDashboardCharts(yieldRate, filtered) {
     }));
 
     // รวมข้อมูลแยกรายเดือนเฉพาะปี targetYear เท่านั้น (ห้ามนำปีอื่นมารวมเด็ดขาด)
-    (filtered || []).forEach(r => {
+    (filtered || []).forEach((r, recordIndex) => {
         if (!r.date) return;
         const d = new Date(r.date);
         if (isNaN(d.getTime())) return;
@@ -13403,15 +13384,8 @@ function renderDashboardCharts(yieldRate, filtered) {
             // ถ้าเป็นปีปัจจุบันและเดือนเกินเดือนปัจจุบัน ไม่นับ
             if (isCurrentYear && mIdx > currentMonthIdx) return;
 
-            const qty = parseFloat(r.qty) || 0;
-            const rawJ = (r.judgment || '').toUpperCase().trim();
-
-            let jKey = 'OK';
-            if (rawJ === 'CAN USE' || rawJ === 'OK' || rawJ.includes('CAN USE')) jKey = 'OK';
-            else if (rawJ === 'SF' || rawJ.includes('SPECIAL FOCUS')) jKey = 'SF';
-            else if (rawJ === 'CTC' || rawJ.includes('CHARGE')) jKey = 'CTC';
-            else if (rawJ.includes('VENDOR') || rawJ.includes('SUPPLIER')) jKey = 'VENDOR';
-            else jKey = 'OK';
+            const qty = getClaimQuantity(r);
+            const jKey = getClaimJudgmentCategory(r);
 
             if (dataSet.OK[mIdx] === null) dataSet.OK[mIdx] = 0;
             if (dataSet.SF[mIdx] === null) dataSet.SF[mIdx] = 0;
@@ -13420,7 +13394,7 @@ function renderDashboardCharts(yieldRate, filtered) {
 
             dataSet[jKey][mIdx] += qty;
 
-            const lotIdentifier = (r.ref && r.ref.trim()) ? r.ref.trim() : `claim_${r.id || Math.random()}`;
+            const lotIdentifier = getClaimLotKey(r, recordIndex);
 
             monthDetails[mIdx].claimsCount += 1;
             monthDetails[mIdx].lots.add(lotIdentifier);
@@ -13451,11 +13425,7 @@ function renderDashboardCharts(yieldRate, filtered) {
     let totalPcsVal = 0;
 
     for (let i = 0; i <= maxEvalMonth; i++) {
-        const mOk = dataSet.OK[i] || 0;
-        const mSf = dataSet.SF[i] || 0;
-        const mCtc = dataSet.CTC[i] || 0;
-        const mVen = dataSet.VENDOR[i] || 0;
-        const mTotal = mOk + mSf + mCtc + mVen;
+        const mTotal = monthDetails[i].totalQty;
         totalPcsVal += mTotal;
         if (mTotal > 0) validTotals.push(mTotal);
     }
@@ -13691,13 +13661,50 @@ function renderDashboardCharts(yieldRate, filtered) {
 }
 
 // กราฟ Pareto 80/20 Supplier Risks (ตัวเลขวิ่ง + แถบพลังเลื่อน)
-function renderPareto(filtered) {
-    const map = {};
-    filtered.filter(r => r.judgment === 'VENDOR FAULT' || r.judgment === 'SF' || r.judgment === 'CTC').forEach(r => {
-        map[r.supplier] = (map[r.supplier] || 0) + (parseInt(r.qty) || 0);
+function getSupplierFaultSummary(records) {
+    const suppliers = new Map();
+
+    records.forEach((record, recordIndex) => {
+        const category = getClaimJudgmentCategory(record);
+        const name = String(record.supplier || 'Unknown').trim() || 'Unknown';
+        const key = name.toUpperCase();
+        let summary = suppliers.get(key);
+        if (!summary) {
+            summary = {
+                name,
+                totalQty: 0,
+                lots: new Set(),
+                pns: new Set(),
+                sf: 0,
+                vendor: 0,
+                ctc: 0
+            };
+            suppliers.set(key, summary);
+        }
+
+        summary.lots.add(getClaimLotKey(record, recordIndex));
+
+        const partNo = String(record.partNo || '').trim().toUpperCase();
+        if (partNo) summary.pns.add(partNo);
+
+        if (category === 'OK') return;
+
+        const quantity = getClaimQuantity(record);
+        summary.totalQty += quantity;
+        if (category === 'SF') summary.sf += quantity;
+        else if (category === 'VENDOR') summary.vendor += quantity;
+        else if (category === 'CTC') summary.ctc += quantity;
     });
 
-    const top5 = Object.entries(map).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    return Array.from(suppliers.values());
+}
+
+function renderPareto(filtered) {
+    const top5 = getSupplierFaultSummary(filtered)
+        .filter(supplier => supplier.totalQty > 0)
+        .sort((a, b) => b.totalQty - a.totalQty)
+        .slice(0, 5)
+        .map(({ name, totalQty }) => [name, totalQty]);
     const container = $id('pareto-list');
     const insightEl = $id('pareto-insight-text');
 
@@ -13817,7 +13824,7 @@ function updateLiveFeed(records) {
         const line = (r.line || 'Unknown').trim().toUpperCase();
         if (!lineStats[line]) { lineStats[line] = { count: 0, totalQty: 0, latestPart: '', latestSupplier: '' }; }
         lineStats[line].count += 1;
-        lineStats[line].totalQty += (parseFloat(r.qty) || 0);
+        lineStats[line].totalQty += getClaimQuantity(r);
         lineStats[line].latestPart = r.partName || '-';
         lineStats[line].latestSupplier = r.supplier || '-';
     });
@@ -13886,34 +13893,14 @@ function renderVendorRadar(filtered) {
     if (!container) return;
 
     // 1. ประมวลผลข้อมูลเชิงลึก
-    const vendorMap = {};
-    filtered.forEach(r => {
-        const s = r.supplier || 'Unknown';
-        if (!vendorMap[s]) {
-            vendorMap[s] = { 
-                totalQty: 0, 
-                lots: new Set(), 
-                pns: new Set(),
-                sf: 0, vendor: 0, ctc: 0,
-                lastDate: r.date
-            };
-        }
-        const q = Number(r.qty || 0);
-        vendorMap[s].totalQty += q;
-        vendorMap[s].lots.add(r.ref);
-        vendorMap[s].pns.add(r.partNo);
-        
-        // แยกประเภท Judgment
-        const j = (r.judgment || '').toUpperCase();
-        if (j === 'SF') vendorMap[s].sf += q;
-        else if (j.includes('VENDOR')) vendorMap[s].vendor += q;
-        else if (j === 'CTC') vendorMap[s].ctc += q;
-    });
+    const sorted = getSupplierFaultSummary(filtered)
+        .filter(supplier => supplier.totalQty > 0)
+        .sort((a, b) => b.totalQty - a.totalQty)
+        .slice(0, 8);
+    const maxQty = sorted.length > 0 ? sorted[0].totalQty : 1;
 
-    const sorted = Object.entries(vendorMap).sort((a, b) => b[1].totalQty - a[1].totalQty).slice(0, 8);
-    const maxQty = sorted.length > 0 ? sorted[0][1].totalQty : 1;
-
-    container.innerHTML = sorted.map(([name, data], i) => {
+    container.innerHTML = sorted.map((data, i) => {
+        const name = data.name;
         // คำนวณเปอร์เซ็นต์สำหรับ Stacked Bar
         const sfPct = (data.sf / data.totalQty) * 100;
         const vdPct = (data.vendor / data.totalQty) * 100;
@@ -13959,7 +13946,7 @@ function renderVendorRadar(filtered) {
     }).join('');
 
     // เริ่มอนิเมชั่น
-    sorted.forEach(([name, data], i) => {
+    sorted.forEach((data, i) => {
         animateValue(`risk-qty-${i}`, 0, data.totalQty, 1500);
         setTimeout(() => {
             if ($id(`bar-vd-${i}`)) $id(`bar-vd-${i}`).style.width = (data.vendor / maxQty * 100) + '%';
@@ -21666,7 +21653,7 @@ function updateVendorFaultFeed(records) {
     if (!container) return;
 
     // กรองเฉพาะ VENDOR FAULT และเลือก 10 รายการล่าสุด
-    const vendorFaults = records.filter(r => r.judgment === 'VENDOR FAULT').slice(0, 10);
+    const vendorFaults = records.filter(r => getClaimJudgmentCategory(r) === 'VENDOR').slice(0, 10);
 
     if (vendorFaults.length === 0) {
         container.innerHTML = `
@@ -21735,7 +21722,7 @@ function updateVendorFaultFeed(records) {
 
     // 2. รันอนิเมชั่นตัวเลขวิ่ง
     vendorFaults.forEach((r, index) => {
-        animateValue(`vf-qty-num-${index}`, 0, parseInt(r.qty) || 0, 1500);
+        animateValue(`vf-qty-num-${index}`, 0, getClaimQuantity(r), 1500);
     });
 
     // 3. รันอนิเมชั่นเลื่อนขึ้นทีละใบ
