@@ -12159,7 +12159,7 @@ function handleTableScroll() {
  */
 function switchSubTerminal(view) {
     if (typeof clearTableSelection === 'function') clearTableSelection();
-    if (typeof clearAllPageFilters === 'function') clearAllPageFilters(true);
+    if (typeof clearAllPageFilters === 'function') clearAllPageFilters(true, true);
     const entryDiv = $id('entry-terminal-content');
     const cockpitDiv = $id('overview-cockpit-content');
     const btnEntry = $id('sub-btn-entry');
@@ -12220,9 +12220,9 @@ function switchSubTerminal(view) {
             staffWrap.classList.remove('flex');
         }
 
-        // ✅ แสดงเครื่องมือจัดการข้อมูล | ❌ ซ่อนฟิลเตอร์วันที่และเวนเดอร์
+        // ✅ แสดงฟิลเตอร์วันที่ชิดขวาบน Header | ❌ ซ่อนฟิลเตอร์ Vendor ในหน้าตาราง
         if (opTools) { opTools.classList.remove('hidden'); opTools.classList.add('flex'); }
-        if (dashFilter) { dashFilter.classList.add('hidden'); dashFilter.classList.remove('flex'); }
+        if (dashFilter) { dashFilter.classList.remove('hidden'); dashFilter.classList.add('flex'); }
         if (vendorFilter) vendorFilter.classList.add('hidden');
         if (vendorDivider) vendorDivider.classList.add('hidden');
 
@@ -14276,11 +14276,13 @@ function refreshClaimDashboard() {
 
     const startDate = claimDashFilterDate.start;
     const endDate = claimDashFilterDate.end;
+    const minDate = startDate && endDate && startDate > endDate ? endDate : startDate;
+    const maxDate = startDate && endDate && startDate > endDate ? startDate : endDate;
     const vendorFilter = $id('claim-vendor-filter')?.value || 'ALL';
 
     const filtered = S.records.filter(r => {
         const itemDate = r.date;
-        const matchDate = (!startDate || itemDate >= startDate) && (!endDate || itemDate <= endDate);
+        const matchDate = (!minDate || itemDate >= minDate) && (!maxDate || itemDate <= maxDate);
         const matchVendor = (vendorFilter === 'ALL' || r.supplier === vendorFilter);
         return matchDate && matchVendor;
     });
@@ -22401,8 +22403,15 @@ function renderCharts() {
     // ==========================================
     if (_charts.trend) _charts.trend.destroy();
     
+    const trendBarColor = isDark ? '#60a5fa' : '#2563eb';
+    const trendData = mData.map((value, index) => ({
+        x: months[index],
+        y: value,
+        fillColor: value > _targetValue ? '#ef4444' : trendBarColor
+    }));
+
     const trendOptions = {
-        series: [{ name: 'OT Hours', data: mData }],
+        series: [{ name: 'OT Hours', data: trendData }],
         chart: { 
             type: 'bar', 
             height: '100%', 
@@ -22427,7 +22436,7 @@ function renderCharts() {
             },
             formatter: (val) => val > 0 ? val.toFixed(1) : ''
         },
-        colors: [isDark ? '#60a5fa' : '#2563eb'],
+        colors: [trendBarColor],
         xaxis: { 
             categories: months,
             labels: { 
@@ -22460,7 +22469,7 @@ function renderCharts() {
                     <div class="px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg shadow-xl">
                         <div class="text-[10px] text-slate-400 font-bold uppercase tracking-wider mb-1">${monthName} Analysis</div>
                         <div class="flex items-center gap-2">
-                            <div class="w-2 h-2 rounded-full bg-blue-500"></div>
+                            <div class="w-2 h-2 rounded-full" style="background-color:${val > _targetValue ? '#ef4444' : trendBarColor}"></div>
                             <div class="text-white text-sm font-black">${val.toLocaleString()} <small class="text-[10px] font-normal text-slate-400">HRS</small></div>
                         </div>
                     </div>
@@ -23163,6 +23172,7 @@ function updatePresetButtonUI(activeType) {
             btn.classList.add('bg-white', 'dark:bg-slate-700', 'text-slate-600', 'dark:text-slate-200', 'border-slate-200/80', 'dark:border-slate-600');
         }
     });
+
 }
 window.updatePresetButtonUI = updatePresetButtonUI;
 
@@ -23249,22 +23259,22 @@ function applyClaimDashPreset(type) {
 }
 window.applyClaimDashPreset = applyClaimDashPreset;
 
-function clearAllPageFilters(silent = false) {
-    // 1. ล้างตัวแปรวันที่
-    claimDashFilterDate = { start: '', end: '' };
-    
-    // 2. ล้างค่าในช่อง Input วันที่และ Vendor บน Header
-    const startDateEl = document.getElementById('cd-start-date');
-    if (startDateEl) startDateEl.value = '';
-    const endDateEl = document.getElementById('cd-end-date');
-    if (endDateEl) endDateEl.value = '';
+function clearAllPageFilters(silent = false, preserveClaimDate = false) {
+    // 1. ล้างช่วงวันที่เมื่อรีเซ็ตทั้งหมด ยกเว้นการสลับระหว่าง Claim Table และ Dashboard
+    if (!preserveClaimDate) {
+        claimDashFilterDate = { start: '', end: '' };
+        const startDateInput = document.getElementById('cd-start-date');
+        const endDateInput = document.getElementById('cd-end-date');
+        if (startDateInput) startDateInput.value = '';
+        if (endDateInput) endDateInput.value = '';
+        updatePresetButtonUI('');
+    }
+
+    // 2. ล้าง Vendor filter
     const vendorSelect = document.getElementById('claim-vendor-filter');
     if (vendorSelect) vendorSelect.value = 'ALL';
 
-    // 3. คืนค่าสีปุ่ม Preset (Today / 7 Days / Month)
-    updatePresetButtonUI('');
-
-    // 4. ล้างคำค้นหาในช่องค้นหาต่างๆ
+    // 3. ล้างคำค้นหาในช่องค้นหาต่างๆ
     const filterSearchEl = document.getElementById('filter-search');
     if (filterSearchEl) filterSearchEl.value = '';
     const adminSearchEl = document.getElementById('admin-search-input');
@@ -23274,7 +23284,7 @@ function clearAllPageFilters(silent = false) {
     const searchInputEl = document.getElementById('searchInput');
     if (searchInputEl) searchInputEl.value = '';
 
-    // 5. ล้างสถานะการกรองใน State S
+    // 4. ล้างสถานะการกรองใน State S
     if (typeof S !== 'undefined') {
         S.activeFilter = 'ALL';
         S.searchKeyword = '';
