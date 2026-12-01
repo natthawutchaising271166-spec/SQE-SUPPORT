@@ -23402,9 +23402,12 @@ function exportToCSV() {
     if (S.records.length === 0) return toast("ไม่มีข้อมูลในตาราง", "error");
     const headers = ["Date", "Shift", "Line", "Ref", "Supplier", "PartNo", "PartName", "Qty", "Unit", "Defect", "Judgment"];
     const rows = S.records.map(r => [
-        r.date, r.shift, r.line, r.ref, r.supplier, r.partNo, `"${r.partName}"`, r.qty, r.unit, `"${r.defect}"`, r.judgment
+        r.date, r.shift, r.line, r.ref, r.supplier, r.partNo, r.partName, r.qty, r.unit, r.defect, r.judgment
     ]);
-    let csv = "\uFEFF" + headers.join(",") + "\n" + rows.map(e => e.join(",")).join("\n");
+    const escapeCsvCell = value => `"${String(value == null ? "" : value).replace(/"/g, '""')}"`;
+    const csv = "\uFEFF" + [headers, ...rows]
+        .map(row => row.map(escapeCsvCell).join(","))
+        .join("\r\n");
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
