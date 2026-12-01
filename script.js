@@ -10337,6 +10337,8 @@ function formToSupabase(rec) {
     if (rec.created_at || rec.createdAt) {
         obj.created_at = rec.created_at || rec.createdAt;
     }
+    const imageUrl = rec.image_url || rec.imageUrl || rec.evidence_img || rec.image || rec.evidence;
+    if (imageUrl) obj.image_url = imageUrl;
     return obj;
 }
 
@@ -24232,6 +24234,41 @@ const SQEIndexedDBManager = (function() {
         }
     }
 
+    async function exportBackup() {
+        const db = await openDB();
+        const storeNames = ['table_cache', 'stale_indices', 'vacuum_logs'];
+        const tx = db.transaction(storeNames, 'readonly');
+        const data = {};
+        await Promise.all(storeNames.map(name => new Promise((resolve, reject) => {
+            const request = tx.objectStore(name).getAll();
+            request.onsuccess = () => {
+                data[name] = request.result || [];
+                resolve();
+            };
+            request.onerror = () => reject(request.error || new Error(`Failed to export IndexedDB store: ${name}`));
+        })));
+        return data;
+    }
+
+    async function restoreBackup(data) {
+        if (!data || typeof data !== 'object') return false;
+        const storeNames = ['table_cache', 'stale_indices', 'vacuum_logs'];
+        const db = await openDB();
+        const tx = db.transaction(storeNames, 'readwrite');
+        storeNames.forEach(name => {
+            if (!Array.isArray(data[name])) return;
+            const store = tx.objectStore(name);
+            data[name].forEach(entry => {
+                if (entry && typeof entry === 'object') store.put(entry);
+            });
+        });
+        return new Promise((resolve, reject) => {
+            tx.oncomplete = () => resolve(true);
+            tx.onerror = () => reject(tx.error || new Error('Failed to restore IndexedDB backup'));
+            tx.onabort = () => reject(tx.error || new Error('IndexedDB backup restore was aborted'));
+        });
+    }
+
     // ดึงสถิติการใช้งาน IndexedDB ปัจจุบัน
     async function getStats() {
         try {
@@ -24436,6 +24473,8 @@ const SQEIndexedDBManager = (function() {
         openDB,
         saveTableCache,
         getTableCache,
+        exportBackup,
+        restoreBackup,
         getStats,
         saveDraft,
         getDraft,
@@ -26352,6 +26391,15 @@ safeSaveLocalMasterData(_data.system); // บันทึกลงเครื�
 
         if (!parsed) {
             toast("⚠️ ไม่พบข้อมูลในไฟล์ JSON", "warning");
+            return;
+        }
+
+        if (typeof parsed.backup_schema === 'string' && /^carrier\.app\.state\.v\d+$/.test(parsed.backup_schema)) {
+            if (typeof LocalBackupSystem !== 'undefined' && LocalBackupSystem.restoreFromParsedJson) {
+                LocalBackupSystem.restoreFromParsedJson(parsed, fileName);
+            } else {
+                toast("❌ ไม่พบระบบกู้คืน App Backup", "error");
+            }
             return;
         }
 
@@ -30402,7 +30450,79 @@ const LocalBackupSystem = (function() {
         return `${yyyy}-${mm}-${dd}`;
     }
 
-    function buildAppStateSnapshot() {
+    function isImageField(name) {
+        return /image|photo|evidence|signature|avatar/i.test(String(name || ''));
+    }
+
+    function blobToDataUrl(blob) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = () => reject(reader.error || new Error('Unable to read image data'));
+            reader.readAsDataURL(blob);
+        });
+    }
+
+    function collectImageUrls(value, urls, checked, fieldName = '') {
+        if (typeof value === 'string') {
+            if (!isImageField(fieldName) || !/^(https?:\/\/|blob:)/i.test(value) || checked.has(value)) return;
+            checked.add(value);
+            urls.push(value);
+            return;
+        }
+
+        if (Array.isArray(value)) {
+            value.forEach(item => collectImageUrls(item, urls, checked, fieldName));
+            return;
+        }
+
+        if (value && typeof value === 'object') {
+            Object.entries(value).forEach(([key, item]) => collectImageUrls(item, urls, checked, key));
+        }
+    }
+
+    async function collectImageAssets(value, assets, warnings, checked, fieldName = '') {
+        const urls = [];
+        collectImageUrls(value, urls, checked, fieldName);
+        let nextIndex = 0;
+        const workers = Array.from({ length: Math.min(4, urls.length) }, async () => {
+            while (nextIndex < urls.length) {
+                const url = urls[nextIndex++];
+                const controller = typeof AbortController === 'function' ? new AbortController() : null;
+                const timeoutId = controller ? setTimeout(() => controller.abort(), 12000) : null;
+                try {
+                    const response = await fetch(url, controller ? { signal: controller.signal } : undefined);
+                    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                    const blob = await response.blob();
+                    if (!blob.type || !blob.type.startsWith('image/')) {
+                        throw new Error('The image URL did not return an image');
+                    }
+                    assets[url] = await blobToDataUrl(blob);
+                } catch (err) {
+                    warnings.push({ url, reason: err.message || String(err) });
+                } finally {
+                    if (timeoutId) clearTimeout(timeoutId);
+                }
+            }
+        });
+        await Promise.all(workers);
+    }
+
+    function collectEmbeddedImages(value, images, fieldName = '') {
+        if (typeof value === 'string') {
+            if (isImageField(fieldName) && value.startsWith('data:image/')) images.add(value);
+            return;
+        }
+        if (Array.isArray(value)) {
+            value.forEach(item => collectEmbeddedImages(item, images, fieldName));
+            return;
+        }
+        if (value && typeof value === 'object') {
+            Object.entries(value).forEach(([key, item]) => collectEmbeddedImages(item, images, key));
+        }
+    }
+
+    async function buildAppStateSnapshot() {
         const now = new Date();
         const dateStr = getTodayString();
         
@@ -30413,9 +30533,12 @@ const LocalBackupSystem = (function() {
         const records = Array.isArray(S.records) ? S.records : [];
         const attLeaveRecords = Array.isArray(S.attLeaveRecords) ? S.attLeaveRecords : [];
         const wapData = S.wapData || {};
+        const smartMemorySnapshot = typeof smartMemory !== 'undefined'
+            ? JSON.parse(JSON.stringify(smartMemory, (key, value) => value instanceof Set ? Array.from(value) : value))
+            : {};
         
         const snapshot = {
-            backup_schema: "carrier.app.state.v2",
+            backup_schema: "carrier.app.state.v3",
             created_at: now.toISOString(),
             date: dateStr,
             metadata: {
@@ -30432,13 +30555,14 @@ const LocalBackupSystem = (function() {
                 eight_d_cases: eightDCases,
                 att_leave_records: attLeaveRecords,
                 wap_data: {
+                    ...wapData,
                     achievements: wapData.achievements || [],
                     attendance: wapData.attendance || [],
                     score5s: wapData.score5s || [],
                     skills: wapData.skills || [],
                     specialJobs: wapData.specialJobs || []
                 },
-                smart_memory: (typeof smartMemory !== 'undefined' ? smartMemory : {}),
+                smart_memory: smartMemorySnapshot,
                 ai_brain: (typeof aiBrain !== 'undefined' ? aiBrain : {}),
                 preferences: {
                     activeFilter: S.activeFilter || 'ALL',
@@ -30447,6 +30571,11 @@ const LocalBackupSystem = (function() {
                     lang: localStorage.getItem('carrier_lang') || 'th'
                 }
             },
+            indexeddb: (typeof SQEIndexedDBManager !== 'undefined' && SQEIndexedDBManager.exportBackup)
+                ? await SQEIndexedDBManager.exportBackup()
+                : null,
+            image_assets: {},
+            image_backup_warnings: [],
             statistics: {
                 total_claim_records: records.length,
                 total_8d_cases: eightDCases.length,
@@ -30459,6 +30588,14 @@ const LocalBackupSystem = (function() {
             }
         };
 
+        const checkedImages = new Set();
+        await collectImageAssets(snapshot.app_state, snapshot.image_assets, snapshot.image_backup_warnings, checkedImages);
+        await collectImageAssets(snapshot.indexeddb, snapshot.image_assets, snapshot.image_backup_warnings, checkedImages);
+        const embeddedImages = new Set(Object.values(snapshot.image_assets));
+        collectEmbeddedImages(snapshot.app_state, embeddedImages);
+        collectEmbeddedImages(snapshot.indexeddb, embeddedImages);
+        snapshot.statistics.embedded_images = embeddedImages.size;
+        snapshot.statistics.images_not_embedded = snapshot.image_backup_warnings.length;
         return snapshot;
     }
 
@@ -30504,76 +30641,94 @@ const LocalBackupSystem = (function() {
         }
     }
 
+    let backupInProgress = false;
+
     async function executeBackup(isManual = false) {
-        const today = getTodayString();
-        const now = new Date();
-        const timeStr = now.toLocaleTimeString();
-
-        // 1. Build snapshot
-        const snapshot = buildAppStateSnapshot();
-        const totalItems = (snapshot.statistics.total_claim_records || 0) + 
-                           (snapshot.statistics.total_8d_cases || 0) + 
-                           (snapshot.statistics.total_wap_support || 0);
-
-        const fileName = isManual 
-            ? `Carrier_App_State_${today}_${now.getHours()}${now.getMinutes()}${now.getSeconds()}.json`
-            : `Carrier_Daily_Backup_${today}.json`;
-
-        // 2. Download JSON File
-        const dlResult = downloadJsonBlob(snapshot, fileName);
-        if (!dlResult.success) {
-            toast("❌ ล้มเหลวในการส่งออกไฟล์ JSON สำรอง", "error");
+        if (backupInProgress) {
+            if (isManual) toast("⏳ กำลังเตรียมไฟล์สำรองอยู่ กรุณารอสักครู่", "info");
             return false;
         }
+        backupInProgress = true;
+        if (isManual) toast("⏳ กำลังรวบรวมข้อมูล รูปภาพ และแคช...", "info");
 
-        const sizeKb = (dlResult.sizeBytes / 1024).toFixed(1);
-
-        // 3. Save local snapshot cache (small summary or subset to save quota)
         try {
-            const localSummary = {
+            const today = getTodayString();
+            const now = new Date();
+            const timeStr = now.toLocaleTimeString();
+            const snapshot = await buildAppStateSnapshot();
+            const totalItems = (snapshot.statistics.total_claim_records || 0) +
+                               (snapshot.statistics.total_8d_cases || 0) +
+                               (snapshot.statistics.total_wap_support || 0);
+            const fileName = isManual
+                ? `Carrier_App_State_${today}_${now.getHours()}${now.getMinutes()}${now.getSeconds()}.json`
+                : `Carrier_Daily_Backup_${today}.json`;
+            const dlResult = downloadJsonBlob(snapshot, fileName);
+            if (!dlResult.success) throw new Error(dlResult.error || 'ดาวน์โหลดไฟล์ JSON ไม่สำเร็จ');
+
+            const sizeKb = (dlResult.sizeBytes / 1024).toFixed(1);
+            try {
+                localStorage.setItem(STORAGE_KEY_SNAPSHOT, JSON.stringify({
+                    timestamp: now.toISOString(),
+                    date: today,
+                    user: S.currentUser,
+                    statistics: snapshot.statistics,
+                    size_kb: sizeKb
+                }));
+            } catch (e) {
+                console.warn('[LocalBackupSystem] Snapshot quota warning:', e);
+            }
+
+            localStorage.setItem(STORAGE_KEY_LAST_DATE, today);
+            localStorage.setItem(STORAGE_KEY_LAST_TIME, now.toISOString());
+            recordBackupHistory({
+                id: generateUUID ? generateUUID() : 'b-' + Date.now(),
                 timestamp: now.toISOString(),
                 date: today,
-                user: S.currentUser,
-                statistics: snapshot.statistics,
-                size_kb: sizeKb
-            };
-            localStorage.setItem(STORAGE_KEY_SNAPSHOT, JSON.stringify(localSummary));
-        } catch (e) {
-            console.warn('[LocalBackupSystem] Snapshot quota warning:', e);
+                time: timeStr,
+                filename: fileName,
+                sizeKb: sizeKb + ' KB',
+                type: isManual ? 'manual' : 'auto_daily',
+                user: S.currentUser || 'system',
+                totalRecords: totalItems
+            });
+
+            if (typeof writeAuditLog === 'function') {
+                writeAuditLog('BACKUP_JSON', `${isManual ? 'Manual' : 'Automated Daily'} Backup exported: ${fileName} (${sizeKb} KB, ${totalItems} items)`);
+            }
+            toast(isManual
+                ? `✅ ส่งออกไฟล์ App State สำรองเรียบร้อย (${fileName})`
+                : `💾 สำรองข้อมูลประจำวันอัตโนมัติเรียบร้อย (${fileName})`, "success");
+            if (snapshot.image_backup_warnings.length > 0) {
+                toast(`⚠️ สำรองรูปได้ ${snapshot.statistics.embedded_images} รูป แต่ฝังรูปจาก URL ไม่สำเร็จ ${snapshot.image_backup_warnings.length} รูป (ยังเก็บ URL ต้นฉบับไว้ในไฟล์)`, "warning");
+            }
+            updateSentinelBackupBadge();
+            return true;
+        } catch (err) {
+            console.error('[LocalBackupSystem] Backup Error:', err);
+            toast("❌ สำรองข้อมูลไม่สำเร็จ: " + (err.message || err), "error");
+            return false;
+        } finally {
+            backupInProgress = false;
         }
+    }
 
-        // 4. Update timestamps
-        localStorage.setItem(STORAGE_KEY_LAST_DATE, today);
-        localStorage.setItem(STORAGE_KEY_LAST_TIME, now.toISOString());
-
-        // 5. Record in history
-        recordBackupHistory({
-            id: generateUUID ? generateUUID() : 'b-' + Date.now(),
-            timestamp: now.toISOString(),
-            date: today,
-            time: timeStr,
-            filename: fileName,
-            sizeKb: sizeKb + ' KB',
-            type: isManual ? 'manual' : 'auto_daily',
-            user: S.currentUser || 'system',
-            totalRecords: totalItems
-        });
-
-        // 6. Audit & Toast
-        if (typeof writeAuditLog === 'function') {
-            writeAuditLog('BACKUP_JSON', `${isManual ? 'Manual' : 'Automated Daily'} Backup exported: ${fileName} (${sizeKb} KB, ${totalItems} items)`);
+    async function startManualBackup(button) {
+        if (button && button.disabled) return false;
+        const originalMarkup = button ? button.innerHTML : '';
+        if (button) {
+            button.disabled = true;
+            button.classList.add('opacity-60', 'cursor-wait');
+            button.innerHTML = '<span class="text-xs font-black text-white">กำลังเตรียมไฟล์สำรอง...</span>';
         }
-
-        if (isManual) {
-            toast(`✅ ส่งออกไฟล์ App State สำรองเรียบร้อย (${fileName})`, "success");
-        } else {
-            toast(`💾 สำรองข้อมูลประจำวันอัตโนมัติเรียบร้อย (${fileName})`, "success");
+        try {
+            return await executeBackup(true);
+        } finally {
+            if (button && button.isConnected) {
+                button.disabled = false;
+                button.classList.remove('opacity-60', 'cursor-wait');
+                button.innerHTML = originalMarkup;
+            }
         }
-
-        // 7. Update UI if modal or Sentinel badge is active
-        updateSentinelBackupBadge();
-
-        return true;
     }
 
     async function checkAndRunDailyBackup() {
@@ -30723,13 +30878,13 @@ const LocalBackupSystem = (function() {
                         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
                             
                             <!-- Button 1: Export JSON Now -->
-                            <button onclick="LocalBackupSystem.executeBackup(true)" class="p-3.5 bg-gradient-to-br from-cyan-950/80 to-slate-900 border border-cyan-500/40 hover:border-cyan-400 rounded-2xl flex flex-col items-center text-center gap-2 group transition-all active:scale-95 shadow-lg shadow-cyan-950/50">
+                            <button onclick="LocalBackupSystem.startManualBackup(this)" class="p-3.5 bg-gradient-to-br from-cyan-950/80 to-slate-900 border border-cyan-500/40 hover:border-cyan-400 rounded-2xl flex flex-col items-center text-center gap-2 group transition-all active:scale-95 shadow-lg shadow-cyan-950/50">
                                 <div class="w-9 h-9 rounded-xl bg-cyan-500/20 text-cyan-400 flex items-center justify-center group-hover:scale-110 transition-transform">
                                     <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5"><path d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
                                 </div>
                                 <div>
                                     <span class="text-xs font-black text-white group-hover:text-cyan-300 block uppercase tracking-wide">Backup JSON Now</span>
-                                    <span class="text-[9.5px] text-slate-400">ส่งออก State ปัจจุบันเป็น .json ทันที</span>
+                                    <span class="text-[9.5px] text-slate-400">สำรองข้อมูลทั้งหมด แคช และรูปภาพเป็น .json</span>
                                 </div>
                             </button>
 
@@ -30741,7 +30896,7 @@ const LocalBackupSystem = (function() {
                                 </div>
                                 <div>
                                     <span class="text-xs font-black text-white group-hover:text-emerald-300 block uppercase tracking-wide">Restore State</span>
-                                    <span class="text-[9.5px] text-slate-400">นำเข้าไฟล์ JSON เพื่อกู้คืน</span>
+                                    <span class="text-[9.5px] text-slate-400">กู้คืนข้อมูลและรูปจากไฟล์สำรอง JSON</span>
                                 </div>
                             </label>
 
@@ -30828,6 +30983,98 @@ const LocalBackupSystem = (function() {
         inputEl.value = ''; // Reset input
     }
 
+    async function prepareRestoredValue(value, imageAssets, uploadedImages, uploadFailures, fieldName = '') {
+        if (typeof value === 'string') {
+            if (!isImageField(fieldName)) return value;
+            let imageValue = imageAssets && imageAssets[value] ? imageAssets[value] : value;
+            if (!imageValue.startsWith('data:image') || !navigator.onLine) return imageValue;
+            if (uploadedImages.has(imageValue)) return uploadedImages.get(imageValue);
+            if (typeof uploadToSupabaseStorage !== 'function') {
+                uploadFailures.push('Image upload service is unavailable');
+                uploadedImages.set(imageValue, imageValue);
+                return imageValue;
+            }
+            try {
+                const uploadedUrl = await uploadToSupabaseStorage(imageValue, 'evidences');
+                if (!uploadedUrl || uploadedUrl.startsWith('data:image')) {
+                    uploadFailures.push('An image could not be uploaded to storage');
+                    uploadedImages.set(imageValue, imageValue);
+                    return imageValue;
+                }
+                uploadedImages.set(imageValue, uploadedUrl);
+                return uploadedUrl;
+            } catch (err) {
+                uploadFailures.push(err.message || 'An image could not be uploaded to storage');
+                uploadedImages.set(imageValue, imageValue);
+                return imageValue;
+            }
+        }
+
+        if (Array.isArray(value)) {
+            const restored = [];
+            for (const item of value) {
+                restored.push(await prepareRestoredValue(item, imageAssets, uploadedImages, uploadFailures, fieldName));
+            }
+            return restored;
+        }
+
+        if (value && typeof value === 'object') {
+            const restored = {};
+            for (const [key, item] of Object.entries(value)) {
+                restored[key] = await prepareRestoredValue(item, imageAssets, uploadedImages, uploadFailures, key);
+            }
+            return restored;
+        }
+        return value;
+    }
+
+    async function upsertBackupRows(client, tableName, rows) {
+        if (!Array.isArray(rows) || rows.length === 0) return;
+        if (!client) throw new Error(`Database connection is unavailable for ${tableName}`);
+        const chunkSize = 50;
+        for (let i = 0; i < rows.length; i += chunkSize) {
+            const { error } = await client.from(tableName)
+                .upsert(rows.slice(i, i + chunkSize), { onConflict: 'id' });
+            if (error) throw new Error(`${tableName}: ${error.message}`);
+        }
+    }
+
+    async function persistRestoredState(state) {
+        const wapData = state.wap_data || state.wapData || {};
+        const records = Array.isArray(state.records) ? state.records.map(record => formToSupabase(normalizeRecord(record))) : [];
+        await upsertBackupRows(typeof sqeClient !== 'undefined' ? sqeClient : null, 'records', records);
+        await upsertBackupRows(typeof sqeClient !== 'undefined' ? sqeClient : null, 'eight_d_reports', state.eight_d_cases || state.eightDCases || []);
+        await upsertBackupRows(typeof wapClient !== 'undefined' ? wapClient : null, 'support_records', wapData.achievements || []);
+        await upsertBackupRows(typeof wapClient !== 'undefined' ? wapClient : null, 's5_records', wapData.score5s || []);
+        await upsertBackupRows(typeof wapClient !== 'undefined' ? wapClient : null, 'daily_reports', state.att_leave_records || state.attLeaveRecords || []);
+        await upsertBackupRows(typeof wapClient !== 'undefined' ? wapClient : null, 'special_jobs', wapData.specialJobs || []);
+        await upsertBackupRows(typeof wapClient !== 'undefined' ? wapClient : null, 'skill_matrix', wapData.skills || []);
+    }
+
+    async function cacheRestoredState(state, indexeddb) {
+        const currentUser = S.currentUser || 'last';
+        const wapData = state.wap_data || state.wapData || {};
+        const records = Array.isArray(state.records) ? state.records : [];
+        const cases = state.eight_d_cases || state.eightDCases || [];
+        const attRecords = state.att_leave_records || state.attLeaveRecords || [];
+
+        if (indexeddb && typeof SQEIndexedDBManager !== 'undefined' && SQEIndexedDBManager.restoreBackup) {
+            await SQEIndexedDBManager.restoreBackup(indexeddb);
+        }
+        if (typeof SQEIndexedDBManager !== 'undefined' && SQEIndexedDBManager.saveTableCache) {
+            await SQEIndexedDBManager.saveTableCache(`claim_records_${currentUser}`, records);
+            await SQEIndexedDBManager.saveTableCache(`eight_d_${currentUser}`, cases);
+            await SQEIndexedDBManager.saveTableCache(`attendance_${currentUser}`, attRecords);
+            await SQEIndexedDBManager.saveTableCache(`wap_support_${currentUser}`, wapData.achievements || []);
+        }
+        if (typeof safeLocalStorageSet === 'function') {
+            safeLocalStorageSet(`carrier_records_cache_${currentUser}`, JSON.stringify(records.slice(0, 500).map(cleanRecordForStorage)));
+            safeLocalStorageSet(`eight_d_cases_cache_${currentUser}`, JSON.stringify(cases));
+            safeLocalStorageSet(`att_leave_cache_${currentUser}`, JSON.stringify(attRecords));
+            safeLocalStorageSet(`wap_support_cache_${currentUser}`, JSON.stringify((wapData.achievements || []).slice(0, 150).map(cleanRecordForStorage)));
+        }
+    }
+
     function restoreFromParsedJson(data, fileName) {
         if (!data || (!data.app_state && !data.records)) {
             toast("❌ รูปแบบไฟล์ JSON ไม่ตรงกับโครงสร้างสำรองข้อมูลของระบบ", "error");
@@ -30835,78 +31082,103 @@ const LocalBackupSystem = (function() {
         }
 
         const state = data.app_state || data;
+        const wapData = state.wap_data || state.wapData || {};
         const totalClaims = (state.records || []).length;
         const total8D = (state.eight_d_cases || state.eightDCases || []).length;
-        const totalWap = (state.wap_data?.achievements || state.wapData?.achievements || []).length;
+        const totalWap = (wapData.achievements || []).length;
+        const embeddedImages = new Set(Object.values(data.image_assets || {}));
+        collectEmbeddedImages(state, embeddedImages);
+        collectEmbeddedImages(data.indexeddb, embeddedImages);
         const dateStr = data.date || data.created_at || 'Unknown Date';
 
         showCustomConfirmDialog({
             title: "ยืนยันการกู้คืนข้อมูล (Restore App State)",
-            subtitle: `คุณกำลังจะนำเข้าและกู้คืนสถานะข้อมูลจากไฟล์ ${fileName}`,
+            subtitle: `จะกู้คืนข้อมูลจาก ${fileName} และอัปเดตข้อมูลเดิมตามรหัส โดยไม่ลบรายการอื่น`,
             badge: "DATA RESTORE",
             type: "warning",
             details: [
                 { label: "Backup Date", value: dateStr },
                 { label: "Claim Records", value: `${totalClaims} รายการ` },
                 { label: "8D Cases", value: `${total8D} รายการ` },
-                { label: "WAP Records", value: `${totalWap} รายการ` }
+                { label: "WAP Records", value: `${totalWap} รายการ` },
+                { label: "Embedded Images", value: `${embeddedImages.size} รูป` }
             ],
             confirmText: "📥 ยืนยันการกู้คืนข้อมูล",
             cancelText: "ยกเลิก",
             onConfirm: async () => {
                 try {
                     toast("⏳ กำลังกู้คืนข้อมูล...", "info");
+                    const uploadedImages = new Map();
+                    const imageUploadFailures = [];
+                    const restoredState = await prepareRestoredValue(state, data.image_assets || {}, uploadedImages, imageUploadFailures);
+                    const restoredIndexedDb = data.indexeddb
+                        ? await prepareRestoredValue(data.indexeddb, data.image_assets || {}, uploadedImages, imageUploadFailures)
+                        : null;
 
-                    // 1. Restore SQE Records
-                    if (Array.isArray(state.records)) {
-                        S.records = state.records;
+                    await cacheRestoredState(restoredState, restoredIndexedDb);
+                    if (Array.isArray(restoredState.records)) S.records = restoredState.records;
+                    const cases = restoredState.eight_d_cases || restoredState.eightDCases;
+                    if (Array.isArray(cases)) S.eightDCases = cases;
+                    S.wapData = { ...(S.wapData || {}), ...(restoredState.wap_data || restoredState.wapData || {}) };
+                    const attRecords = restoredState.att_leave_records || restoredState.attLeaveRecords;
+                    if (Array.isArray(attRecords)) S.attLeaveRecords = attRecords;
+
+                    const restoredMemory = restoredState.smart_memory || restoredState.smartMemory;
+                    if (restoredMemory) {
+                        smartMemory = { ...restoredMemory };
+                        if (restoredMemory.values) {
+                            smartMemory.values = { ...restoredMemory.values };
+                            Object.keys(smartMemory.values).forEach(key => {
+                                if (Array.isArray(smartMemory.values[key])) smartMemory.values[key] = new Set(smartMemory.values[key]);
+                            });
+                        }
+                    }
+                    const restoredBrain = restoredState.ai_brain || restoredState.aiBrain;
+                    if (restoredBrain) aiBrain = restoredBrain;
+                    if (restoredState.preferences) {
+                        S.activeFilter = restoredState.preferences.activeFilter || S.activeFilter;
+                        S.selectedShift = restoredState.preferences.selectedShift || S.selectedShift;
+                        if (restoredState.preferences.theme) localStorage.setItem('carrier_theme', restoredState.preferences.theme);
+                        if (restoredState.preferences.lang) localStorage.setItem('carrier_lang', restoredState.preferences.lang);
                     }
 
-                    // 2. Restore 8D cases
-                    const cases = state.eight_d_cases || state.eightDCases;
-                    if (Array.isArray(cases)) {
-                        S.eightDCases = cases;
-                    }
-
-                    // 3. Restore WAP Data
-                    if (state.wap_data || state.wapData) {
-                        S.wapData = state.wap_data || state.wapData;
-                    }
-
-                    // 4. Restore Att Leave
-                    if (Array.isArray(state.att_leave_records || state.attLeaveRecords)) {
-                        S.attLeaveRecords = state.att_leave_records || state.attLeaveRecords;
-                    }
-
-                    // 5. Restore Smart Memory & AI Brain
-                    if (state.smart_memory || state.smartMemory) {
-                        smartMemory = state.smart_memory || state.smartMemory;
-                    }
-                    if (state.ai_brain || state.aiBrain) {
-                        aiBrain = state.ai_brain || state.aiBrain;
-                    }
-
-                    // 6. Re-render views
                     if (typeof renderTable === 'function') renderTable();
-                    if (typeof Wap8DSystem !== 'undefined' && Wap8DSystem.fetchCases) {
-                        Wap8DSystem.fetchCases();
-                    }
                     if (typeof initExecDashboard === 'function') initExecDashboard();
 
-                    // 7. Audit & Success Toast
+                    let cloudSyncError = null;
+                    if (navigator.onLine) {
+                        if (imageUploadFailures.length > 0) {
+                            cloudSyncError = new Error(`${imageUploadFailures.length} image(s) remain local and could not be uploaded`);
+                        } else {
+                            try {
+                                await persistRestoredState(restoredState);
+                            } catch (err) {
+                                cloudSyncError = err;
+                                console.error('[LocalBackupSystem] Cloud restore error:', err);
+                            }
+                        }
+                    }
+
                     if (typeof writeAuditLog === 'function') {
                         writeAuditLog('RESTORE_JSON', `Restored app state from JSON file: ${fileName}`);
                     }
 
-                    toast("✅ กู้คืนสถานะข้อมูลแอปพลิเคชันเรียบร้อยแล้ว", "success");
-
-                    // Close backup modal if open
+                    if (cloudSyncError) {
+                        toast(`⚠️ กู้คืนข้อมูลลงเครื่องแล้ว แต่ซิงก์ฐานข้อมูลไม่ครบ: ${cloudSyncError.message}`, "warning");
+                    } else {
+                        toast(navigator.onLine
+                            ? "✅ กู้คืนข้อมูลและบันทึกลงฐานข้อมูล/แคชเรียบร้อยแล้ว"
+                            : "✅ กู้คืนลงเครื่องเรียบร้อยแล้ว (ออฟไลน์: ยังไม่ได้ซิงก์ฐานข้อมูล)", navigator.onLine ? "success" : "warning");
+                    }
+                    if ((data.image_backup_warnings || []).length > 0) {
+                        toast(`⚠️ ในไฟล์สำรองมีรูปที่ฝังไม่สำเร็จ ${data.image_backup_warnings.length} รูป; ระบบคง URL ต้นฉบับไว้`, "warning");
+                    }
                     const modal = document.getElementById('local-backup-modal');
                     if (modal) modal.remove();
 
                 } catch (err) {
                     console.error('[LocalBackupSystem] Restore Execution Error:', err);
-                    toast("❌ เกิดข้อผิดพลาดในการกู้คืนข้อมูล", "error");
+                    toast("❌ กู้คืนไม่ครบ: " + (err.message || err), "error");
                 }
             }
         });
@@ -30916,10 +31188,12 @@ const LocalBackupSystem = (function() {
         isAutoBackupEnabled,
         setAutoBackupEnabled,
         executeBackup,
+        startManualBackup,
         checkAndRunDailyBackup,
         openBackupModal,
         handleToggleAutoBackup,
         handleRestoreFileInput,
+        restoreFromParsedJson,
         updateSentinelBackupBadge,
         buildAppStateSnapshot,
         getBackupHistory
